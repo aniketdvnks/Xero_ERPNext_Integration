@@ -37,8 +37,9 @@ class XeroAPIClient:
 		self.scope = "accounting.transactions accounting.contacts accounting.settings offline_access"
 
 		# Current session tokens
-		self.access_token = self.settings.access_token
-		self.refresh_token = self.settings.refresh_token
+		# Password fields hold only a "****" mask on the doc; read the real values
+		self.access_token = self.settings.get_password("access_token", raise_exception=False)
+		self.refresh_token = self.settings.get_password("refresh_token", raise_exception=False)
 		self.tenant_id = self.settings.tenant_id
 
 		# Initialize headers
@@ -279,10 +280,12 @@ class XeroAPIClient:
 			if response.status_code == 200:
 				token_data = response.json()
 
-				# Update tokens
-				self.settings.access_token = token_data.get("access_token")
+				# Update tokens (keep plain copies: save() masks the Password fields)
+				self.access_token = token_data.get("access_token")
+				self.settings.access_token = self.access_token
 				if token_data.get("refresh_token"):
-					self.settings.refresh_token = token_data.get("refresh_token")
+					self.refresh_token = token_data.get("refresh_token")
+					self.settings.refresh_token = self.refresh_token
 
 				# Update expiry
 				expires_in = token_data.get("expires_in", 1800)
@@ -293,7 +296,6 @@ class XeroAPIClient:
 				self.settings.save()
 
 				# Update headers
-				self.access_token = self.settings.access_token
 				self.headers["Authorization"] = f"Bearer {self.access_token}"
 
 				return True

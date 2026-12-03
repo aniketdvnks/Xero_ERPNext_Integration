@@ -16,7 +16,6 @@ REQUESTS_GET = "xero_erpnext_integration.xero_erpnext_integration.apis.base.requ
 def _mock_settings(**overrides):
 	settings = MagicMock()
 	settings.client_id = "test-client-id"
-	settings.get_password.return_value = "test-client-secret"
 	settings.redirect_uri = "https://example.com/callback"
 	settings.access_token = "test-access-token"
 	settings.refresh_token = "test-refresh-token"
@@ -27,6 +26,12 @@ def _mock_settings(**overrides):
 	settings.enable = True
 	for k, v in overrides.items():
 		setattr(settings, k, v)
+	secrets = {
+		"client_secret": "test-client-secret",
+		"access_token": settings.access_token,
+		"refresh_token": settings.refresh_token,
+	}
+	settings.get_password.side_effect = lambda field, raise_exception=True: secrets.get(field)
 	return settings
 
 
