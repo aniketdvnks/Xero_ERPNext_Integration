@@ -46,6 +46,7 @@ async function process_authorization(frm) {
 	const response = await new Promise((resolve, reject) => {
 		frappe.call({
 			method: "xero_erpnext_integration.xero_erpnext_integration.apis.connection.authorize",
+			args: { code: frm.doc.code },
 			callback: function (r) {
 				if (r.message && r.message.status === "success") {
 					resolve(r.message);

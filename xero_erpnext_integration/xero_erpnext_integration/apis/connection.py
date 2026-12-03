@@ -4,11 +4,16 @@ from .base import get_xero_client
 
 
 @frappe.whitelist()
-def authorize():
+def authorize(code=None):
 	"""Exchange authorization code for access token"""
 	try:
 		# Get Xero Settings
 		settings = frappe.get_single("Xero Settings")
+
+		# The callback code arrives from the browser before the form is saved,
+		# so prefer it over the (possibly stale, already-used) stored code.
+		if code:
+			settings.db_set("code", code, update_modified=False)
 
 		# Validate required fields
 		if not settings.code:
