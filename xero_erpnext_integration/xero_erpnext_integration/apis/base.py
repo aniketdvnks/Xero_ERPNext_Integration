@@ -32,7 +32,7 @@ class XeroAPIClient:
 
 		# OAuth 2.0 settings
 		self.client_id = self.settings.client_id
-		self.client_secret = self.settings.get_password("client_secret")
+		self.client_secret = self.settings.get_password("client_secret", raise_exception=False)
 		self.redirect_uri = self.settings.redirect_uri
 		self.scope = "accounting.transactions accounting.contacts accounting.settings offline_access"
 
@@ -377,6 +377,9 @@ class XeroAPIClient:
 					elif method.upper() == "DELETE":
 						response = requests.delete(url, headers=request_headers, params=params)
 
+					# Record the retry result on the same log entry
+					self._log_response(response)
+
 					if response.status_code in [200, 201]:
 						try:
 							return response.json()
@@ -470,76 +473,82 @@ class XeroAPIClient:
 			return []
 
 	def _log_request(self, method, url, data, params, response):
-		"""Log API request"""
+		"""Log API request and its response (debug mode only)"""
+		self._last_log_name = None
 		if not self.settings.debug_mode:
 			return
 
 		try:
-			# Determine message based on response status
-			message = "Success"
-			if response:
-				if response.status_code >= 400:
-					message = "Error"
-				elif response.status_code >= 300:
-					message = "Redirect"
-			else:
+			# Note: a requests.Response is falsy for status >= 400, so compare with None
+			if response is None:
 				message = "No Response"
+			elif response.status_code >= 400:
+				message = "Error"
+			elif response.status_code >= 300:
+				message = "Redirect"
+			else:
+				message = "Success"
 
 			# Prepare headers for logging (exclude sensitive information)
 			headers_to_log = self.headers.copy()
 			if "Authorization" in headers_to_log:
-				# Mask the token for security
 				auth_header = headers_to_log["Authorization"]
 				if "Bearer" in auth_header:
 					headers_to_log["Authorization"] = "Bearer ***MASKED***"
 				elif "Basic" in auth_header:
 					headers_to_log["Authorization"] = "Basic ***MASKED***"
 
-			log_data = {
-				"doctype": "Xero API Log",
-				"api_method": method,
-				"api_url": url,
-				"message": message,
-				"headers": json.dumps(headers_to_log, indent=2),
-				"payload": json.dumps({"data": data, "params": params}, indent=2) if (data or params) else "",
-				"timestamp": frappe.utils.now(),
-				"status_code": str(response.status_code) if response else "",
-				"response": json.dumps(response.json(), indent=2)
-				if response and response.status_code < 400
-				else (response.text if response else ""),
-			}
-
-			frappe.get_doc(log_data).insert(ignore_permissions=True)
+			log_doc = frappe.get_doc(
+				{
+					"doctype": "Xero API Log",
+					"api_method": method,
+					"api_url": url,
+					"message": message,
+					"headers": json.dumps(headers_to_log, indent=2),
+					"payload": json.dumps({"data": data, "params": params}, indent=2)
+					if (data or params)
+					else "",
+					"timestamp": frappe.utils.now(),
+					"status_code": str(response.status_code) if response is not None else "",
+					"response": self._response_body(response),
+				}
+			).insert(ignore_permissions=True)
+			self._last_log_name = log_doc.name
 
 		except Exception as e:
 			frappe.log_error(f"Failed to log request: {str(e)}", "Xero Request Log")
-			return
 
 	def _log_response(self, response):
-		"""Log API response"""
-		if not self.settings.debug_mode:
+		"""Update the log entry created by _log_request with a (newer) response"""
+		if not self.settings.debug_mode or response is None:
+			return
+
+		log_name = getattr(self, "_last_log_name", None)
+		if not log_name:
 			return
 
 		try:
-			# Find the most recent log entry to update
-			logs = frappe.get_all(
-				"Xero API Log", filters={"tenant_id": self.tenant_id}, order_by="creation desc", limit=1
+			frappe.db.set_value(
+				"Xero API Log",
+				log_name,
+				{
+					"status_code": str(response.status_code),
+					"message": "Success" if response.status_code < 400 else "Error",
+					"response": self._response_body(response),
+				},
 			)
-
-			if logs:
-				log_doc = frappe.get_doc("Xero API Log", logs[0].name)
-				log_doc.status_code = str(response.status_code)
-				log_doc.message = "Success" if response.status_code < 400 else "Error"
-
-				try:
-					log_doc.response_data = json.dumps(response.json(), indent=2)
-				except ValueError:
-					log_doc.response_data = response.text
-
-				log_doc.save(ignore_permissions=True)
-
 		except Exception as e:
 			frappe.log_error(f"Failed to log response: {str(e)}", "Xero Response Log")
+
+	@staticmethod
+	def _response_body(response):
+		"""Pretty JSON body if possible, otherwise raw text"""
+		if response is None:
+			return ""
+		try:
+			return json.dumps(response.json(), indent=2)
+		except ValueError:
+			return response.text
 
 
 # Utility function to get Xero client

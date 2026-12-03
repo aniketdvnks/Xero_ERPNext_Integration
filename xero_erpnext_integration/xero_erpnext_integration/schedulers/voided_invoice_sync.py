@@ -3,16 +3,27 @@ from datetime import datetime, timedelta
 import frappe
 from frappe.utils import get_datetime, getdate
 
+from ..apis.base import get_xero_client
+
 
 def sync_voided_invoices():
 	"""Check for voided invoices from Xero today and cancel them in ERPNext"""
 	try:
-		from ..apis.base import get_xero_client
-
 		# Get Xero client
 		client = get_xero_client()
-		if not client:
-			frappe.log_error("Xero client not available", "Voided Invoice Sync")
+		if not client.settings.enable:
+			return
+
+		if not client.client_id or not client.client_secret:
+			frappe.log_error(
+				"Client ID or Client Secret is missing in Xero Settings. Re-enter them and save.",
+				"Voided Invoice Sync",
+			)
+			return
+		if not client.access_token:
+			frappe.log_error(
+				"Xero is not authorized yet. Click Authorize in Xero Settings.", "Voided Invoice Sync"
+			)
 			return
 
 		# Get today's date for filtering
@@ -20,16 +31,13 @@ def sync_voided_invoices():
 
 		# Fetch voided invoices from Xero for today
 		where_clause = f'Status=="VOIDED" AND Date >= DateTime({today.year}, {today.month}, {today.day})'
-		response = client.make_request("GET", f"/Invoices?where={where_clause}")
+		response = client.make_request("GET", "/Invoices", params={"where": where_clause})
 
 		if not response or "Invoices" not in response:
 			frappe.log_error("No response from Xero for voided invoices", "Voided Invoice Sync")
 			return
 
 		voided_invoices = response["Invoices"]
-		frappe.log_error(
-			f"Found {len(voided_invoices)} voided invoices in Xero for today", "Voided Invoice Sync"
-		)
 
 		for xero_invoice in voided_invoices:
 			process_voided_invoice(xero_invoice)
