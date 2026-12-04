@@ -58,6 +58,13 @@ def create_payment(doc, method=None):
 		if response and "Payments" in response:
 			xero_payment = response["Payments"][0]
 
+			# Remember the Xero payment so the Xero -> ERPNext payment sync skips it
+			if xero_payment.get("PaymentID") and payment.get("name"):
+				frappe.db.set_value(
+					"Payment Entry", payment.name, "custom_xero_payment_id", xero_payment["PaymentID"],
+					update_modified=False,
+				)
+
 			return {
 				"status": "success",
 				"data": xero_payment,

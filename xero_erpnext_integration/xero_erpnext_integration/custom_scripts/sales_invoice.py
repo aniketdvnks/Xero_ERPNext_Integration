@@ -82,6 +82,9 @@ def on_cancel(doc, method=None):
 			frappe.msgprint(
 				_("Invoice cancelled successfully in Xero"), title=_("Success"), indicator="green"
 			)
+		elif result and result.get("status") == "info":
+			# Already VOIDED/PAID in Xero (e.g. this cancel came from a Xero void)
+			pass
 		else:
 			frappe.log_error(
 				f"Failed to cancel invoice {doc.name} in Xero: {result.get('message') if result else 'Unknown error'}",

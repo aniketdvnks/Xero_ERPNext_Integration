@@ -2,8 +2,11 @@ import frappe
 from .base import get_xero_client
 from datetime import datetime
 from frappe import _
-from frappe.utils import flt
-import time
+from frappe.utils import flt, getdate, sbool
+import re
+
+XERO_ID_BATCH_SIZE = 50
+
 
 @frappe.whitelist()
 def sync_invoice_payments():
@@ -13,7 +16,7 @@ def sync_invoice_payments():
 		unpaid_invoices = frappe.get_all("Sales Invoice",
 			filters={
 				"custom_xero_invoice_number": ["is", "set"],
-				"status": ["in", ["Draft","Unpaid", "Overdue", "Partly Paid"]],
+				"status": ["in", ["Draft", "Unpaid", "Overdue", "Partly Paid"]],
 				"workflow_state": ["in", ["Synced to Xero", "Submitted"]]
 			},
 			fields=["name", "customer", "grand_total", "outstanding_amount", "custom_xero_invoice_number", "company"]
@@ -25,44 +28,30 @@ def sync_invoice_payments():
 				"message": "No unpaid invoices found with Xero references"
 			}
 
-		# Get Xero invoice IDs
-		invoice_ids = [invoice.custom_xero_invoice_number for invoice in unpaid_invoices]
-		invoice_ids_str = ",".join(invoice_ids)
+		erpnext_by_xero_id = {inv.get("custom_xero_invoice_number"): inv for inv in unpaid_invoices}
+		invoice_ids = list(erpnext_by_xero_id)
 
-		# Fetch invoice details from Xero
 		client = get_xero_client()
-		response = client.make_request("GET", f"/invoices?IDs={invoice_ids_str}")
-
-		xero_invoices = response.get("Invoices", [])
-
 		processed_invoices = []
 
-		for xero_invoice in xero_invoices:
-			invoice_id = xero_invoice.get("InvoiceID")
-			status = xero_invoice.get("Status")
-			amount_paid = flt(xero_invoice.get("AmountPaid", 0))
+		# Query in batches so the URL stays within limits
+		for i in range(0, len(invoice_ids), XERO_ID_BATCH_SIZE):
+			batch = invoice_ids[i:i + XERO_ID_BATCH_SIZE]
+			response = client.make_request("GET", "/Invoices", params={"IDs": ",".join(batch)}) or {}
 
-			# Find corresponding ERPNext invoice
-			erpnext_invoice = None
-			for inv in unpaid_invoices:
-				if inv.custom_xero_invoice_number == invoice_id:
-					erpnext_invoice = inv
-					break
+			for xero_invoice in response.get("Invoices", []):
+				erpnext_invoice = erpnext_by_xero_id.get(xero_invoice.get("InvoiceID"))
+				if not erpnext_invoice:
+					continue
 
-			if not erpnext_invoice:
-				continue
-
-			# Check if invoice is paid or partially paid in Xero
-			if status in ["PAID", "AUTHORISED"] and amount_paid > 0:
-				payment_result = create_payment_entry_from_xero(
-					erpnext_invoice,
-					xero_invoice,
-					amount_paid
-				)
-				processed_invoices.append({
-					"invoice": erpnext_invoice.name,
-					"amount_paid": amount_paid,
-				})
+				amount_paid = flt(xero_invoice.get("AmountPaid", 0))
+				if xero_invoice.get("Status") in ["PAID", "AUTHORISED"] and amount_paid > 0:
+					result = create_payment_entry_from_xero(erpnext_invoice, xero_invoice, amount_paid)
+					processed_invoices.append({
+						"invoice": erpnext_invoice.get("name"),
+						"amount_paid": amount_paid,
+						"result": (result or {}).get("status"),
+					})
 
 		return {
 			"status": "success",
@@ -77,154 +66,88 @@ def sync_invoice_payments():
 			"message": str(e)
 		}
 
+
+def _parse_xero_date(value):
+	"""Xero dates look like /Date(1234567890000+0000)/"""
+	match = re.search(r"/Date\((\d+)", value or "")
+	if match:
+		return datetime.utcfromtimestamp(int(match.group(1)) / 1000).strftime("%Y-%m-%d")
+	return frappe.utils.today()
+
+
+def _submit_draft_invoice(sales_invoice):
+	"""Invoices in 'Synced to Xero' are still drafts in ERPNext; submit before taking payment"""
+	if sales_invoice.docstatus != 0:
+		return
+	if sales_invoice.get("workflow_state") == "Synced to Xero":
+		sales_invoice.workflow_state = "Submitted"
+	sales_invoice.submit()
+
+
 def create_payment_entry_from_xero(erpnext_invoice, xero_invoice, amount_paid):
-	"""Create payment entry in ERPNext based on Xero payment data"""
+	"""Create one Payment Entry per Xero payment that is not yet recorded in ERPNext"""
 	try:
-		# Get payment details from Xero
 		invoice_id = xero_invoice.get("InvoiceID")
 		client = get_xero_client()
 
-		# Fetch payments for this specific invoice
-		payments_response = client.make_request("GET", f"/Payments?where=Invoice.InvoiceID%3DGuid%28%22{invoice_id}%22%29")
-		payments = payments_response.get("Payments", [])
+		payments_response = client.make_request(
+			"GET", "/Payments", params={"where": f'Invoice.InvoiceID==Guid("{invoice_id}")'}
+		) or {}
+		payments = [p for p in payments_response.get("Payments", []) if p.get("Status") != "DELETED"]
 
 		if not payments:
 			return {"status": "error", "message": "No payments found in Xero"}
 
-		# Get the Sales Invoice document
-		sales_invoice = frappe.get_doc("Sales Invoice", erpnext_invoice.name)
+		sales_invoice = frappe.get_doc("Sales Invoice", erpnext_invoice.get("name"))
+
 		try:
-			if hasattr(sales_invoice, 'workflow_state') and sales_invoice.workflow_state == "Synced to Xero":
-				sales_invoice.workflow_state = "Submitted"
-				sales_invoice.save()
-				sales_invoice.submit()
-				frappe.db.commit()
+			_submit_draft_invoice(sales_invoice)
 		except Exception as workflow_error:
 			frappe.log_error(
-				title="Workflow State Change",
-				message=f"Error changing workflow state for {sales_invoice.name}: {str(workflow_error)}"
+				title="Xero Payment Sync",
+				message=f"Could not submit {sales_invoice.name} before recording Xero payment: {str(workflow_error)}"
 			)
+			return {"status": "error", "message": str(workflow_error)}
 
-		# Check if payment entry already exists
-		existing_payments = frappe.get_all("Payment Entry",
-			filters={
-				"reference_doctype": "Sales Invoice",
-				"reference_name": sales_invoice.name,
-				"docstatus": 1
-			},
-			fields=["name", "paid_amount"]
-		)
-
-		total_existing_payments = sum([flt(pe.paid_amount) for pe in existing_payments])
-		remaining_amount = flt(amount_paid) - total_existing_payments
-
-		if remaining_amount <= 0:
-			return {"status": "info", "message": "Payment already recorded"}
-
-		# Get the latest payment from Xero for reference
-		latest_payment = max(payments, key=lambda x: x.get("UpdatedDateUTC", ""))
-		payment_date = latest_payment.get("Date", "")
-
-		# Parse Xero date format
-		if payment_date:
-			# Xero date format: /Date(1234567890000+0000)/
-			import re
-			date_match = re.search(r'/Date\((\d+)', payment_date)
-			if date_match:
-				timestamp = int(date_match.group(1)) / 1000
-				payment_date = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
-			else:
-				payment_date = frappe.utils.today()
-		else:
-			payment_date = frappe.utils.today()
-
-		# Create Payment Entry
-		payment_entry = frappe.new_doc("Payment Entry")
-		payment_entry.payment_type = "Receive"
-		payment_entry.party_type = "Customer"
-		payment_entry.party = sales_invoice.customer
-		payment_entry.mode_of_payment = "Cash"
-		payment_entry.company = sales_invoice.company
-		payment_entry.posting_date = payment_date
-		payment_entry.paid_amount = remaining_amount
-		payment_entry.received_amount = remaining_amount
-		payment_entry.reference_no = latest_payment.get("PaymentID", f"Xero-{invoice_id[:8]}")
-		payment_entry.reference_date = payment_date
-		payment_entry.remarks = f"Payment synced from Xero for Invoice {sales_invoice.name}"
-
-		# Set accounts
-		company_doc = frappe.get_doc("Company", sales_invoice.company)
-
-		# Get the default cash account for the company
-		paid_to_account = None
-		if hasattr(company_doc, 'default_cash_account') and company_doc.default_cash_account:
-			paid_to_account = company_doc.default_cash_account
-		elif hasattr(company_doc, 'default_bank_account') and company_doc.default_bank_account:
-			paid_to_account = company_doc.default_bank_account
-		else:
-			# Fallback: find the first cash/bank account for this company
-			cash_accounts = frappe.get_all("Account",
-				filters={
-					"company": sales_invoice.company,
-					"account_type": ["in", ["Cash", "Bank"]],
-					"is_group": 0
-				},
-				fields=["name"],
-				limit=1
-			)
-			if cash_accounts:
-				paid_to_account = cash_accounts[0].name
-
+		paid_to_account = _get_paid_to_account(sales_invoice.company)
 		if not paid_to_account:
 			return {
 				"status": "error",
 				"message": f"No cash/bank account found for company {sales_invoice.company}"
 			}
 
-		payment_entry.paid_to = paid_to_account
+		created = []
+		for payment in sorted(payments, key=lambda p: p.get("Date") or ""):
+			payment_id = payment.get("PaymentID")
 
-		# Get customer's receivable account
-		customer_doc = frappe.get_doc("Customer", sales_invoice.customer)
-		if hasattr(customer_doc, 'accounts') and customer_doc.accounts:
-			for acc in customer_doc.accounts:
-				if acc.company == sales_invoice.company:
-					payment_entry.paid_from = acc.account
-					break
+			# Already recorded (synced earlier, or pushed from ERPNext to Xero)?
+			if payment_id and frappe.db.exists(
+				"Payment Entry", {"custom_xero_payment_id": payment_id, "docstatus": ["!=", 2]}
+			):
+				continue
 
-		if not payment_entry.paid_from:
-			# Fallback to default receivable account
-			receivable_accounts = frappe.get_all("Account",
-				filters={
-					"company": sales_invoice.company,
-					"account_type": "Receivable",
-					"is_group": 0
-				},
-				fields=["name"],
-				limit=1
+			sales_invoice.reload()
+			outstanding = flt(sales_invoice.outstanding_amount)
+			if outstanding <= 0:
+				break
+
+			amount = min(flt(payment.get("Amount")), outstanding)
+			if amount <= 0:
+				continue
+
+			payment_entry = _make_payment_entry(
+				sales_invoice, paid_to_account, amount, _parse_xero_date(payment.get("Date")), payment_id
 			)
-			if receivable_accounts:
-				payment_entry.paid_from = receivable_accounts[0].name
-			else:
-				return {
-					"status": "error",
-					"message": f"No receivable account found for company {sales_invoice.company}"
-				}
+			created.append(payment_entry.name)
 
-		# Add reference to the Sales Invoice
-		payment_entry.append("references", {
-			"reference_doctype": "Sales Invoice",
-			"reference_name": sales_invoice.name,
-			"allocated_amount": remaining_amount
-		})
-
-		# Save and submit
-		payment_entry.insert()
-		payment_entry.submit()
+		if not created:
+			return {"status": "info", "message": "Payment already recorded"}
 
 		return {
 			"status": "success",
-			"message": f"Payment Entry {payment_entry.name} created",
-			"payment_entry": payment_entry.name
+			"message": f"Payment Entry {', '.join(created)} created",
+			"payment_entry": created[-1],
+			"payment_entries": created,
 		}
 
 	except Exception as e:
@@ -235,17 +158,66 @@ def create_payment_entry_from_xero(erpnext_invoice, xero_invoice, amount_paid):
 		}
 
 
+def _get_paid_to_account(company):
+	company_doc = frappe.get_cached_doc("Company", company)
+	if company_doc.get("default_cash_account"):
+		return company_doc.default_cash_account
+	if company_doc.get("default_bank_account"):
+		return company_doc.default_bank_account
+
+	cash_accounts = frappe.get_all("Account",
+		filters={"company": company, "account_type": ["in", ["Cash", "Bank"]], "is_group": 0},
+		pluck="name",
+		limit=1
+	)
+	return cash_accounts[0] if cash_accounts else None
+
+
+def _make_payment_entry(sales_invoice, paid_to_account, amount, payment_date, xero_payment_id):
+	payment_entry = frappe.new_doc("Payment Entry")
+	payment_entry.payment_type = "Receive"
+	payment_entry.party_type = "Customer"
+	payment_entry.party = sales_invoice.customer
+	payment_entry.company = sales_invoice.company
+	payment_entry.posting_date = payment_date
+	payment_entry.paid_from = sales_invoice.debit_to
+	payment_entry.paid_to = paid_to_account
+	payment_entry.paid_amount = amount
+	payment_entry.received_amount = amount
+	if frappe.db.exists("Mode of Payment", "Cash"):
+		payment_entry.mode_of_payment = "Cash"
+	payment_entry.reference_no = xero_payment_id or f"Xero-{sales_invoice.custom_xero_invoice_number[:8]}"
+	payment_entry.reference_date = payment_date
+	payment_entry.custom_xero_payment_id = xero_payment_id
+	payment_entry.remarks = f"Payment synced from Xero for Invoice {sales_invoice.name}"
+
+	payment_entry.append("references", {
+		"reference_doctype": "Sales Invoice",
+		"reference_name": sales_invoice.name,
+		"allocated_amount": amount
+	})
+
+	payment_entry.insert(ignore_permissions=True)
+	payment_entry.submit()
+	return payment_entry
+
+
 @frappe.whitelist()
 def create_invoice(doc, method=None, update_invoice=False):
 	"""Create invoice in Xero"""
 	try:
 		client = get_xero_client()
 
+		update_invoice = sbool(update_invoice)
+
+		if frappe.db.get_single_value("Xero Settings", "disable_push_to_xero"):
+			frappe.throw(_("Pushing invoices to Xero is disabled in Xero Settings"))
+
 		# Get the Sales Invoice document
-		if isinstance(doc, str):
-			invoice = frappe.get_doc("Sales Invoice", doc)
-		elif hasattr(doc, 'doctype') and doc.doctype == 'Sales Invoice':
+		if getattr(doc, "doctype", None) == "Sales Invoice":
 			invoice = doc
+		else:
+			invoice = frappe.get_doc("Sales Invoice", doc)
 
 		# Get customer contact ID from Xero
 		contact_id = get_customer_contact_id(invoice.customer)
@@ -262,8 +234,10 @@ def create_invoice(doc, method=None, update_invoice=False):
 				"AccountCode": item.get("custom_account_code") or "200",
 			}
 
-			# Add discount rate if available
-			if item.get("discount_percentage"):
+			# ERPNext's `rate` is already discounted. Only send DiscountRate together
+			# with the undiscounted price, otherwise Xero applies the discount twice.
+			if item.get("discount_percentage") and item.get("price_list_rate"):
+				line_item["UnitAmount"] = str(item.price_list_rate)
 				line_item["DiscountRate"] = str(item.discount_percentage)
 
 			line_items.append(line_item)
@@ -280,8 +254,8 @@ def create_invoice(doc, method=None, update_invoice=False):
 				"ContactID": contact_id
 			},
 			"InvoiceNumber": invoice.name,  # Use Sales Invoice name as invoice number
-			"DateString": invoice.posting_date.strftime("%Y-%m-%d") if invoice.posting_date else None,
-			"DueDateString": invoice.due_date.strftime("%Y-%m-%d") if invoice.due_date else None,
+			"DateString": getdate(invoice.posting_date).strftime("%Y-%m-%d"),
+			"DueDateString": getdate(invoice.due_date).strftime("%Y-%m-%d"),
 			"LineAmountTypes": "Exclusive",
 			"LineItems": line_items,
 			"Reference": invoice.name,
@@ -294,7 +268,9 @@ def create_invoice(doc, method=None, update_invoice=False):
 
 		data = {"Invoices": [invoice_data]}
 		try:
-			if invoice.custom_xero_invoice_number and invoice.workflow_state == "Synced to Xero" and update_invoice:
+			# Once an invoice exists in Xero always update it; POSTing to /Invoices
+			# without the ID would create a duplicate invoice in Xero.
+			if invoice.custom_xero_invoice_number:
 				response = client.make_request("POST", f"/Invoices/{invoice.custom_xero_invoice_number}", data=data)
 			else:
 				response = client.make_request("POST", "/Invoices", data=data)
@@ -304,6 +280,13 @@ def create_invoice(doc, method=None, update_invoice=False):
 
 		if response and "Invoices" in response:
 			xero_invoice = response["Invoices"][0]
+
+			xero_invoice_id = xero_invoice.get("InvoiceID")
+			if xero_invoice_id and not invoice.custom_xero_invoice_number:
+				frappe.db.set_value(
+					"Sales Invoice", invoice.name, "custom_xero_invoice_number", xero_invoice_id,
+					update_modified=False,
+				)
 
 			return {
 				"status": "success",

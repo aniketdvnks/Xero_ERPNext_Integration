@@ -326,7 +326,7 @@ class XeroAPIClient:
 				if not self.refresh_access_token():
 					frappe.throw(_("Failed to refresh access token. Please re-authorize the application."))
 
-	def make_request(self, method, endpoint, data=None, params=None):
+	def make_request(self, method, endpoint, data=None, params=None, headers=None):
 		"""Make authenticated request to Xero API"""
 		response = None
 		try:
@@ -338,6 +338,8 @@ class XeroAPIClient:
 
 			# Prepare request
 			request_headers = self.headers.copy()
+			if headers:
+				request_headers.update(headers)
 
 			# Log request
 

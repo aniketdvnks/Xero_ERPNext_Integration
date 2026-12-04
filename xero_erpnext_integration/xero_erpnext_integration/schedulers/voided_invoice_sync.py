@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 
 import frappe
-from frappe.utils import get_datetime, getdate
 
 from ..apis.base import get_xero_client
 
@@ -26,12 +25,15 @@ def sync_voided_invoices():
 			)
 			return
 
-		# Get today's date for filtering
-		today = getdate()
-
-		# Fetch voided invoices from Xero for today
-		where_clause = f'Status=="VOIDED" AND Date >= DateTime({today.year}, {today.month}, {today.day})'
-		response = client.make_request("GET", "/Invoices", params={"where": where_clause})
+		# Invoices voided in the last day, whatever their invoice date. Filtering on
+		# Date would miss older invoices that are voided today.
+		since = (datetime.utcnow() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
+		response = client.make_request(
+			"GET",
+			"/Invoices",
+			params={"where": 'Type=="ACCREC" AND Status=="VOIDED"'},
+			headers={"If-Modified-Since": since},
+		)
 
 		if not response or "Invoices" not in response:
 			frappe.log_error("No response from Xero for voided invoices", "Voided Invoice Sync")

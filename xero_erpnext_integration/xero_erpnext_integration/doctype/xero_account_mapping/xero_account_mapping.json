@@ -1,0 +1,48 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "field_order": [
+  "xero_account_code",
+  "xero_account_name",
+  "income_account"
+ ],
+ "fields": [
+  {
+   "fieldname": "xero_account_code",
+   "fieldtype": "Data",
+   "label": "Xero Account Code",
+   "in_list_view": 1,
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "xero_account_name",
+   "fieldtype": "Data",
+   "label": "Xero Account Name",
+   "in_list_view": 1,
+   "columns": 4
+  },
+  {
+   "fieldname": "income_account",
+   "fieldtype": "Link",
+   "label": "ERPNext Income Account",
+   "options": "Account",
+   "in_list_view": 1,
+   "columns": 4
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-04 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Xero Erpnext Integration",
+ "name": "Xero Account Mapping",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
