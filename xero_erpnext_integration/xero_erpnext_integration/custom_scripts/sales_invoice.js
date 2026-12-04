@@ -8,14 +8,15 @@ frappe.ui.form.on('Sales Invoice', {
     },
 
 
-    before_workflow_action: async(frm) => {
-        if (frm.doc.workflow_state === 'Draft' && frm.doc.custom_contact_id && !frm.doc.custom_do_not_sync_to_xero) {
-            sync_to_xero_workflow_action(frm.doc, false);
-            frm.reload_doc();
-        }
-        else if (frm.doc.workflow_state === 'Synced to Xero' && frm.doc.custom_xero_invoice_number) {
-            sync_to_xero_workflow_action(frm.doc, true);
-            frm.reload_doc();
+    // Must finish (or fail) before the workflow moves on, otherwise the state
+    // says "Synced to Xero" even when Xero rejected the invoice.
+    before_workflow_action: async (frm) => {
+        if (!(await should_push_to_xero(frm))) return;
+
+        if (frm.doc.workflow_state === 'Draft' && frm.doc.custom_contact_id) {
+            await sync_to_xero_workflow_action(frm, false);
+        } else if (frm.doc.workflow_state === 'Synced to Xero' && frm.doc.custom_xero_invoice_number) {
+            await sync_to_xero_workflow_action(frm, true);
         }
     },
 
@@ -35,8 +36,9 @@ frappe.ui.form.on('Sales Invoice', {
         }
 
         if (frm.doc.workflow_state === 'Synced to Xero' && frm.doc.custom_xero_invoice_number) {
-            sync_to_xero_workflow_action(frm.doc, true);
-            frm.reload_doc();
+            should_push_to_xero(frm).then((push) => {
+                if (push) sync_to_xero_workflow_action(frm, true);
+            });
         }
     }
 });
@@ -288,29 +290,26 @@ function create_contact_in_xero(frm, contact_person) {
     });
 }
 
-function sync_to_xero_workflow_action(doc, update_invoice=false) {
-    frappe.call({
-        method: 'xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice.create_invoice',
-        args: {
-            doc: doc.name,
-            update: update_invoice
-        },
-        callback: function(r) {
-            if (r.message) {
-                if(r.message.status === 'success' && !doc.custom_xero_invoice_number){
-                    // Update the Xero invoice number
-                    frappe.db.set_value('Sales Invoice', doc.name, 'custom_xero_invoice_number', r.message.data.InvoiceID, function() {
-                        frappe.msgprint(__('Invoice synced successfully to Xero')); // Reload the form to reflect changes
-                        if (cur_frm) {
-                            cur_frm.reload_doc();
-                        }
-                    } );
-                } else if(r.message.status === 'success' && doc.custom_xero_invoice_number){
-                    frappe.msgprint(__('Invoice Updated successfully in Xero'));
-                } else {
-                    frappe.msgprint(__('Failed to sync invoice to Xero'));
-                }
-            }
-        }
+async function should_push_to_xero(frm) {
+    if (frm.doc.custom_do_not_sync_to_xero || frm.doc.custom_imported_from_xero) return false;
+    const disabled = await frappe.db.get_single_value('Xero Settings', 'disable_push_to_xero');
+    return !disabled;
+}
+
+async function sync_to_xero_workflow_action(frm, update_invoice = false) {
+    const r = await frappe.xcall(
+        'xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice.create_invoice',
+        { doc: frm.doc.name, update_invoice: update_invoice ? 1 : 0 }
+    );
+    if (!r || r.status !== 'success') {
+        frappe.throw(__('Failed to sync invoice to Xero'));
+    }
+    // Keep the ID on the form too: the workflow action saves this copy of the doc
+    if (!frm.doc.custom_xero_invoice_number && r.data && r.data.InvoiceID) {
+        frm.doc.custom_xero_invoice_number = r.data.InvoiceID;
+    }
+    frappe.show_alert({
+        message: update_invoice ? __('Invoice updated in Xero') : __('Invoice synced to Xero'),
+        indicator: 'green',
     });
 }

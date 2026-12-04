@@ -43,8 +43,8 @@ class TestCreateContact(FrappeTestCase):
 			"doctype": "Customer",
 			"customer_name": "_XeroTest ContactCreate",
 			"customer_type": "Individual",
-			"customer_group": "All Customer Groups",
-			"territory": "All Territories",
+			"customer_group": "Individual",
+			"territory": "Rest Of The World",
 		}).insert(ignore_permissions=True)
 
 		self.contact = frappe.get_doc({

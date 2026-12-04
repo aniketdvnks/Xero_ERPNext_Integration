@@ -1,0 +1,56 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "field_order": [
+  "xero_tax_type",
+  "xero_tax_name",
+  "tax_rate",
+  "tax_account"
+ ],
+ "fields": [
+  {
+   "fieldname": "xero_tax_type",
+   "fieldtype": "Data",
+   "label": "Xero Tax Type",
+   "in_list_view": 1,
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "xero_tax_name",
+   "fieldtype": "Data",
+   "label": "Xero Tax Name",
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "tax_rate",
+   "fieldtype": "Percent",
+   "label": "Rate",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "tax_account",
+   "fieldtype": "Link",
+   "label": "ERPNext Tax Account",
+   "options": "Account",
+   "in_list_view": 1,
+   "columns": 4
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-04 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Xero Erpnext Integration",
+ "name": "Xero Tax Mapping",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

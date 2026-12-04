@@ -8,6 +8,23 @@
   "enable",
   "column_break_bynn",
   "debug_mode",
+  "invoice_sync_section",
+  "import_invoices_from_xero",
+  "disable_push_to_xero",
+  "import_draft_invoices",
+  "import_from_date",
+  "last_import_sync",
+  "column_break_import",
+  "default_company",
+  "default_income_account",
+  "default_cost_center",
+  "default_item",
+  "auto_create_customers",
+  "auto_create_items",
+  "tax_mapping_section",
+  "tax_mapping",
+  "account_mapping_section",
+  "account_mapping",
   "authorization_section",
   "client_id",
   "column_break_eoet",
@@ -138,13 +155,130 @@
   {
    "fieldname": "column_break_eoet",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "invoice_sync_section",
+   "fieldtype": "Section Break",
+   "label": "Invoice Sync"
+  },
+  {
+   "default": "0",
+   "fieldname": "import_invoices_from_xero",
+   "fieldtype": "Check",
+   "label": "Import Invoices from Xero",
+   "description": "Create Sales Invoices in ERPNext when invoices are created in Xero"
+  },
+  {
+   "default": "0",
+   "fieldname": "disable_push_to_xero",
+   "fieldtype": "Check",
+   "label": "Disable Push Invoices to Xero",
+   "description": "Stop sending ERPNext Sales Invoices to Xero"
+  },
+  {
+   "default": "0",
+   "fieldname": "import_draft_invoices",
+   "fieldtype": "Check",
+   "label": "Import Draft Invoices",
+   "depends_on": "import_invoices_from_xero",
+   "description": "By default only Approved (AUTHORISED) and PAID invoices are imported. Tick to also import Xero drafts as ERPNext drafts."
+  },
+  {
+   "fieldname": "import_from_date",
+   "fieldtype": "Date",
+   "label": "Import Invoices From Date",
+   "depends_on": "import_invoices_from_xero",
+   "description": "Xero invoices dated before this are ignored"
+  },
+  {
+   "fieldname": "last_import_sync",
+   "fieldtype": "Datetime",
+   "label": "Last Import Sync (UTC)",
+   "read_only": 1,
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "fieldname": "column_break_import",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "default_company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "mandatory_depends_on": "import_invoices_from_xero",
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "fieldname": "default_income_account",
+   "fieldtype": "Link",
+   "label": "Default Income Account",
+   "options": "Account",
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "fieldname": "default_cost_center",
+   "fieldtype": "Link",
+   "label": "Default Cost Center",
+   "options": "Cost Center",
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "fieldname": "default_item",
+   "fieldtype": "Link",
+   "label": "Default Item",
+   "options": "Item",
+   "depends_on": "import_invoices_from_xero",
+   "description": "Used for Xero invoice lines that have no Item Code. Created automatically if empty."
+  },
+  {
+   "default": "1",
+   "fieldname": "auto_create_customers",
+   "fieldtype": "Check",
+   "label": "Auto Create Customers",
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "default": "1",
+   "fieldname": "auto_create_items",
+   "fieldtype": "Check",
+   "label": "Auto Create Items",
+   "depends_on": "import_invoices_from_xero"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "tax_mapping_section",
+   "fieldtype": "Section Break",
+   "label": "Tax Mapping",
+   "depends_on": "import_invoices_from_xero",
+   "description": "Use 'Fetch Tax Rates from Xero' and choose the ERPNext tax account for each Xero tax rate"
+  },
+  {
+   "fieldname": "tax_mapping",
+   "fieldtype": "Table",
+   "label": "Tax Mapping",
+   "options": "Xero Tax Mapping"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "account_mapping_section",
+   "fieldtype": "Section Break",
+   "label": "Income Account Mapping",
+   "depends_on": "import_invoices_from_xero",
+   "description": "Use 'Fetch Accounts from Xero' and choose the ERPNext income account for each Xero revenue account"
+  },
+  {
+   "fieldname": "account_mapping",
+   "fieldtype": "Table",
+   "label": "Account Mapping",
+   "options": "Xero Account Mapping"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2025-07-02 02:37:20.711765",
+ "modified": "2026-12-04 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Xero Erpnext Integration",
  "name": "Xero Settings",

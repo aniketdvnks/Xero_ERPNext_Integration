@@ -19,6 +19,23 @@ frappe.ui.form.on("Xero Settings", {
 			sync_paid_invoices(frm);
 		});
 
+		if (frm.doc.access_token) {
+			const group = __("Invoice Import");
+			frm.add_custom_button(
+				__("Fetch Tax Rates from Xero"),
+				() => fetch_mapping(frm, "fetch_tax_rates", __("Tax rates")),
+				group
+			);
+			frm.add_custom_button(
+				__("Fetch Accounts from Xero"),
+				() => fetch_mapping(frm, "fetch_accounts", __("Revenue accounts")),
+				group
+			);
+			if (frm.doc.import_invoices_from_xero) {
+				frm.add_custom_button(__("Import from Xero Now"), () => import_now(frm), group);
+			}
+		}
+
 		// Show connection status
 		if (frm.doc.access_token) {
 			frm.dashboard.add_indicator(__("Connected"), "green");
@@ -194,4 +211,44 @@ function authorize(frm) {
 		message: __("Complete the authorization in the opened window"),
 		indicator: "blue",
 	});
+}
+
+const IMPORT_API = "xero_erpnext_integration.xero_erpnext_integration.apis.invoice_import";
+
+function fetch_mapping(frm, method, label) {
+	const run = () =>
+		frappe
+			.xcall(`${IMPORT_API}.${method}`, {}, null, { freeze: true, freeze_message: __("Fetching from Xero...") })
+			.then((r) => {
+				frappe.show_alert({
+					message: __("{0}: {1} loaded ({2} new). Now choose the ERPNext account for each row and Save.", [
+						label,
+						r.total,
+						r.added,
+					]),
+					indicator: "green",
+				});
+				frm.reload_doc();
+			});
+	// Unsaved changes would be lost by the reload, so save first
+	frm.is_dirty() ? frm.save().then(run) : run();
+}
+
+function import_now(frm) {
+	frappe
+		.xcall(`${IMPORT_API}.import_now`, {}, null, { freeze: true, freeze_message: __("Importing invoices from Xero...") })
+		.then((r) => {
+			if (r.status !== "success") {
+				frappe.msgprint(r.message || __("Import did not run"));
+				return;
+			}
+			const lines = Object.entries(r.summary || {}).map(([k, v]) => `${k}: ${v}`);
+			if (!lines.length) lines.push(__("No new or changed invoices in Xero"));
+			if ((r.errors || []).length) {
+				lines.push("<br><b>" + __("Errors (see Error Log)") + "</b>");
+				lines.push(...r.errors.map((e) => frappe.utils.escape_html(e)));
+			}
+			frappe.msgprint({ title: __("Xero Invoice Import"), message: lines.join("<br>") });
+			frm.reload_doc();
+		});
 }
