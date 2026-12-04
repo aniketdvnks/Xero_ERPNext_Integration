@@ -116,6 +116,8 @@ def process_webhook_event(event):
 		# Invoice created or changed in Xero (new, approved, paid, voided...)
 		if event_category == "INVOICE" and event_type in ("CREATE", "UPDATE"):
 			update_invoice_from_xero(resource_id)
+		elif event_category == "CONTACT" and event_type in ("CREATE", "UPDATE"):
+			update_customer_from_xero(resource_id)
 
 	except Exception as e:
 		frappe.log_error(title="Xero Webhook Event Processing", message=f"Error processing webhook event: {str(e)}")
@@ -132,4 +134,25 @@ def update_invoice_from_xero(invoice_id):
 		frappe.log_error(
 			title="Xero Webhook",
 			message=f"Error syncing Xero invoice {invoice_id}: {frappe.get_traceback()}",
+		)
+
+
+def update_customer_from_xero(contact_id):
+	"""Create / link the ERPNext Customer for a Xero contact marked as customer"""
+	settings = frappe.get_single("Xero Settings")
+	if not settings.enable or not settings.get("import_invoices_from_xero"):
+		return
+	try:
+		from .base import get_xero_client
+		from .invoice_import import get_or_create_customer
+
+		client = get_xero_client()
+		contacts = (client.make_request("GET", f"/Contacts/{contact_id}") or {}).get("Contacts") or []
+		if contacts and contacts[0].get("IsCustomer"):
+			return get_or_create_customer(contacts[0], frappe._dict(auto_create_customers=1), client)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(
+			title="Xero Webhook",
+			message=f"Error syncing Xero contact {contact_id}: {frappe.get_traceback()}",
 		)

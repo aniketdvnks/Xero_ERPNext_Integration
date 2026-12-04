@@ -118,6 +118,7 @@ def configure_settings(**overrides):
 		"auto_create_customers": 1,
 		"auto_create_items": 1,
 		"last_import_sync": None,
+		"last_master_sync": "2026-12-01 00:00:00",
 	}
 	values.update(overrides)
 	settings.update(values)
@@ -162,6 +163,8 @@ class XeroImportTestCase(FrappeTestCase):
 
 	def setUp(self):
 		ensure_selling_price_list()
+		frappe.cache().delete_value("xero_base_currency")
+		self.addCleanup(frappe.cache().delete_value, "xero_base_currency")
 		self.settings = configure_settings()
 		self.responses = {}
 		self.client = MagicMock()
