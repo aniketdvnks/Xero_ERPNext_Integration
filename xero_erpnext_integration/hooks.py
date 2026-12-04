@@ -58,6 +58,9 @@ scheduler_events = {
 			"xero_erpnext_integration.xero_erpnext_integration.schedulers.voided_invoice_sync.sync_voided_invoices",
 			"xero_erpnext_integration.xero_erpnext_integration.apis.invoice_import.import_invoices_from_xero",
 		],
+		"0 1 * * *": [
+			"xero_erpnext_integration.xero_erpnext_integration.apis.master_sync.scheduled_master_sync"
+		],
 	},
 }
 

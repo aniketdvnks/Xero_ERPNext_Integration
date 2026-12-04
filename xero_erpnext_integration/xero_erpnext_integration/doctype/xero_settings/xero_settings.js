@@ -20,6 +20,27 @@ frappe.ui.form.on("Xero Settings", {
 		});
 
 		if (frm.doc.access_token) {
+			frm.add_custom_button(__("Sync Master Data from Xero"), () => sync_master_data(frm), __("Setup"));
+			frm.add_custom_button(__("Refresh Checklist"), () => render_setup_status(frm), __("Setup"));
+		}
+		render_setup_status(frm);
+		if (!frm._master_sync_listener) {
+			frm._master_sync_listener = true;
+			frappe.realtime.on("xero_master_sync_done", (r) => {
+				const lines = Object.entries(r.summary || {}).map(([k, v]) =>
+					typeof v === "object" ? `<b>${k}</b>: ` + Object.entries(v).map(([a, b]) => `${a} ${b}`).join(", ") : `<b>${k}</b>: ${v}`
+				);
+				(r.errors || []).forEach((e) => lines.push(`<span class="text-danger">${frappe.utils.escape_html(e)}</span>`));
+				frappe.msgprint({
+					title: r.status === "success" ? __("Master data synced") : __("Master data sync had errors"),
+					message: lines.join("<br>"),
+					indicator: r.status === "success" ? "green" : "red",
+				});
+				frm.reload_doc();
+			});
+		}
+
+		if (frm.doc.access_token) {
 			const group = __("Invoice Import");
 			frm.add_custom_button(
 				__("Fetch Tax Rates from Xero"),
@@ -251,4 +272,43 @@ function import_now(frm) {
 			frappe.msgprint({ title: __("Xero Invoice Import"), message: lines.join("<br>") });
 			frm.reload_doc();
 		});
+}
+
+const MASTER_API = "xero_erpnext_integration.xero_erpnext_integration.apis.master_sync";
+
+function sync_master_data(frm) {
+	const run = () =>
+		frappe.xcall(`${MASTER_API}.sync_master_data`).then(() => {
+			frappe.show_alert({
+				message: __("Master data sync started. You will get a message when it is done."),
+				indicator: "blue",
+			});
+		});
+	frm.is_dirty() ? frm.save().then(run) : run();
+}
+
+function render_setup_status(frm) {
+	const wrapper = frm.get_field("setup_status_html").$wrapper;
+	if (frm.is_new()) return;
+	wrapper.html(`<div class="text-muted">${__("Checking setup...")}</div>`);
+	frappe.xcall(`${MASTER_API}.get_setup_status`).then((r) => {
+		const icon = { ok: "green", warn: "orange", error: "red" };
+		const rows = r.checks
+			.map(
+				(c) => `<tr>
+					<td style="width:24px"><span class="indicator-pill ${icon[c.status]} no-indicator-dot">&nbsp;</span></td>
+					<td style="width:160px"><b>${frappe.utils.escape_html(c.label)}</b></td>
+					<td>${frappe.utils.escape_html(c.message)}</td>
+				</tr>`
+			)
+			.join("");
+		const blocked = r.checks.some((c) => c.status === "error");
+		wrapper.html(`
+			<div class="alert ${blocked ? "alert-danger" : "alert-success"}" style="margin-bottom:8px">
+				${blocked ? __("Invoice import is paused until the red items are fixed.") : __("Ready: invoices will be imported.")}
+			</div>
+			<table class="table table-bordered table-sm">${rows}</table>
+			<div class="small text-muted">${__("Webhook URL for real-time sync")}:
+				<code>${frappe.utils.escape_html(r.webhook_url)}</code></div>`);
+	});
 }

@@ -8,6 +8,13 @@
   "enable",
   "column_break_bynn",
   "debug_mode",
+  "setup_section",
+  "setup_status_html",
+  "column_break_setup",
+  "last_master_sync",
+  "master_sync_summary",
+  "realtime_section",
+  "webhook_secret",
   "invoice_sync_section",
   "import_invoices_from_xero",
   "disable_push_to_xero",
@@ -35,7 +42,6 @@
   "state",
   "scope",
   "code",
-  "webhook_secret",
   "column_break_ftam",
   "access_token_url",
   "access_token",
@@ -79,7 +85,8 @@
   {
    "fieldname": "webhook_secret",
    "fieldtype": "Data",
-   "label": "Webhook Secret"
+   "label": "Webhook Key",
+   "description": "Webhook key from the Xero developer portal (Webhooks tab of your app)"
   },
   {
    "fieldname": "access_token",
@@ -272,13 +279,47 @@
    "fieldtype": "Table",
    "label": "Account Mapping",
    "options": "Xero Account Mapping"
+  },
+  {
+   "fieldname": "setup_section",
+   "fieldtype": "Section Break",
+   "label": "Setup Checklist & Master Data",
+   "description": "Everything below must be green before invoices are imported. Use 'Sync Master Data from Xero' to load tax rates, revenue accounts, customers and items first."
+  },
+  {
+   "fieldname": "setup_status_html",
+   "fieldtype": "HTML",
+   "label": "Setup Status"
+  },
+  {
+   "fieldname": "column_break_setup",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_master_sync",
+   "fieldtype": "Datetime",
+   "label": "Last Master Data Sync (UTC)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "master_sync_summary",
+   "fieldtype": "Small Text",
+   "label": "Last Master Data Sync Result",
+   "read_only": 1
+  },
+  {
+   "fieldname": "realtime_section",
+   "fieldtype": "Section Break",
+   "label": "Real-time Sync (Webhook)",
+   "collapsible": 1,
+   "description": "In the Xero developer portal open your app > Webhooks: paste the Webhook URL shown in the checklist, tick Contacts and Invoices, save, then copy the Webhook Key here. Without it, changes still come in every 30 minutes."
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-04 10:00:00.000000",
+ "modified": "2026-12-04 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Xero Erpnext Integration",
  "name": "Xero Settings",

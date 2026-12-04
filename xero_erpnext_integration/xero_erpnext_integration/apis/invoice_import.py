@@ -489,6 +489,12 @@ def import_invoices_from_xero():
 	if not client.access_token:
 		return {"status": "error", "message": "Xero is not authorized"}
 
+	from .master_sync import blocking_setup_issues
+
+	issues = blocking_setup_issues(settings, client)
+	if issues:
+		return {"status": "error", "message": "Setup incomplete: " + "; ".join(issues)}
+
 	started_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 	headers = {}
 	since = settings.get("last_import_sync") or settings.get("import_from_date")
@@ -541,7 +547,10 @@ def import_now():
 def fetch_tax_rates():
 	"""Load Xero tax rates into Xero Settings > Tax Mapping, keeping chosen accounts"""
 	frappe.only_for("System Manager")
-	client = get_xero_client()
+	return load_tax_rates(get_xero_client())
+
+
+def load_tax_rates(client):
 	tax_rates = (client.make_request("GET", "/TaxRates") or {}).get("TaxRates") or []
 
 	settings = frappe.get_single("Xero Settings")
@@ -564,7 +573,10 @@ def fetch_tax_rates():
 def fetch_accounts():
 	"""Load Xero revenue accounts into Xero Settings > Account Mapping, keeping chosen accounts"""
 	frappe.only_for("System Manager")
-	client = get_xero_client()
+	return load_accounts(get_xero_client())
+
+
+def load_accounts(client):
 	accounts = (
 		client.make_request("GET", "/Accounts", params={"where": 'Class=="REVENUE"'}) or {}
 	).get("Accounts") or []
