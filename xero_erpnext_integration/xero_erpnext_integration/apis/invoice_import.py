@@ -207,6 +207,7 @@ def _fill_invoice(doc, xero_invoice, settings, client):
 		xero_rate = flt(xero_invoice.get("CurrencyRate"))
 		if xero_rate and _xero_base_currency(client) == company_currency:
 			doc.conversion_rate = 1 / xero_rate
+		doc.debit_to = _receivable_account(doc.company, currency)
 
 	inclusive = xero_invoice.get("LineAmountTypes") == "Inclusive"
 	account_map = {r.xero_account_code: r.income_account for r in settings.get("account_mapping") or [] if r.income_account}
@@ -331,6 +332,23 @@ def _workflow_states():
 	draft = workflow.states[0].state
 	submitted = next((s.state for s in workflow.states if cint(s.doc_status) == 1), draft)
 	return draft, submitted
+
+
+def _receivable_account(company, currency):
+	"""ERPNext needs a receivable account in the invoice currency for foreign-currency invoices"""
+	account = frappe.db.get_value(
+		"Account",
+		{"company": company, "account_type": "Receivable", "is_group": 0, "account_currency": currency, "disabled": 0},
+		"name",
+	)
+	if not account:
+		frappe.throw(
+			_("Create a Receivable account in {0} for company {1} to import {0} invoices from Xero").format(
+				currency, company
+			),
+			XeroImportError,
+		)
+	return account
 
 
 def _xero_base_currency(client):

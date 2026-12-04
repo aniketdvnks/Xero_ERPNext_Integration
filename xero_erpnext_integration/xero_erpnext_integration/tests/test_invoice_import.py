@@ -501,6 +501,90 @@ class TestSyncInvoiceFromXero(XeroImportTestCase):
 		self.assertEqual(self.invoices_for(xero_invoice), [si.name])
 
 
+class TestForeignCurrencyImport(XeroImportTestCase):
+	"""Xero org in another base currency (like a USD Xero org with a SAR ERPNext company)"""
+
+	def setUp(self):
+		super().setUp()
+		frappe.cache().delete_value("xero_base_currency")
+		self.addCleanup(frappe.cache().delete_value, "xero_base_currency")
+		# Xero base currency differs from the ERPNext company currency (USD)
+		self.responses["/Organisation"] = {"Organisations": [{"BaseCurrency": "NZD"}]}
+		frappe.db.set_value("Currency", "EUR", "enabled", 1)
+		if not frappe.db.exists("Account", "Debtors EUR - XTC"):
+			parent = frappe.db.get_value("Account", "Debtors - XTC", "parent_account")
+			frappe.get_doc(
+				{
+					"doctype": "Account",
+					"account_name": "Debtors EUR",
+					"parent_account": parent,
+					"company": COMPANY,
+					"account_type": "Receivable",
+					"account_currency": "EUR",
+					"is_group": 0,
+				}
+			).insert(ignore_permissions=True)
+		if not frappe.db.exists("Currency Exchange", {"from_currency": "EUR", "to_currency": "USD"}):
+			frappe.get_doc(
+				{
+					"doctype": "Currency Exchange",
+					"date": "2026-01-01",
+					"from_currency": "EUR",
+					"to_currency": "USD",
+					"exchange_rate": 1.1,
+					"for_selling": 1,
+				}
+			).insert(ignore_permissions=True)
+
+	def test_foreign_invoice_uses_currency_receivable_and_erpnext_rate(self):
+		xero_invoice = make_xero_invoice([_line("Consulting", 2, 100)], status="PAID")
+		xero_invoice["CurrencyCode"] = "EUR"
+		xero_invoice["CurrencyRate"] = 1.0  # meaningless here: relative to Xero's NZD base
+		xero_invoice["AmountPaid"] = xero_invoice["Total"]
+		payment_id = frappe.generate_hash(length=32)
+		self.responses["/Payments"] = {
+			"Payments": [
+				{"PaymentID": payment_id, "Amount": xero_invoice["Total"], "Date": "/Date(1764806400000+0000)/", "Status": "AUTHORISED"}
+			]
+		}
+
+		result = self.sync(xero_invoice)
+
+		self.assertEqual(result["status"], "created", result)
+		doc = frappe.get_doc("Sales Invoice", result["sales_invoice"])
+		self.assertEqual(doc.currency, "EUR")
+		self.assertEqual(doc.debit_to, "Debtors EUR - XTC")
+		self.assertAlmostEqual(flt(doc.conversion_rate), 1.1, places=4)
+		self.assertAlmostEqual(flt(doc.grand_total), xero_invoice["Total"], places=2)
+
+		payment = frappe.get_doc("Payment Entry", {"custom_xero_payment_id": payment_id})
+		self.assertEqual(payment.paid_from, "Debtors EUR - XTC")
+		self.assertAlmostEqual(flt(payment.paid_amount), xero_invoice["Total"], places=2)
+		self.assertAlmostEqual(flt(payment.received_amount), flt(xero_invoice["Total"] * 1.1, 2), places=2)
+		self.assertEqual(flt(frappe.db.get_value("Sales Invoice", doc.name, "outstanding_amount")), 0)
+
+	def test_xero_rate_used_when_xero_base_matches_company(self):
+		self.responses["/Organisation"] = {"Organisations": [{"BaseCurrency": "USD"}]}
+		xero_invoice = make_xero_invoice([_line("Consulting", 1, 100)])
+		xero_invoice["CurrencyCode"] = "EUR"
+		xero_invoice["CurrencyRate"] = 0.8  # 0.8 EUR per 1 USD -> 1.25 USD per EUR
+
+		result = self.sync(xero_invoice)
+
+		self.assertEqual(result["status"], "created", result)
+		self.assertAlmostEqual(
+			flt(frappe.db.get_value("Sales Invoice", result["sales_invoice"], "conversion_rate")), 1.25, places=4
+		)
+
+	def test_missing_currency_receivable_raises(self):
+		frappe.db.set_value("Currency", "GBP", "enabled", 1)
+		xero_invoice = make_xero_invoice([_line("Consulting", 1, 100)])
+		xero_invoice["CurrencyCode"] = "GBP"
+
+		self.assertRaises(XeroImportError, self.sync, xero_invoice)
+		self.assertEqual(self.invoices_for(xero_invoice), [])
+
+
 class TestBulkImport(XeroImportTestCase):
 	# 13
 	def _patch_db_transactions(self):

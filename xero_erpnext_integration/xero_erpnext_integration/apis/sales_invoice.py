@@ -182,8 +182,20 @@ def _make_payment_entry(sales_invoice, paid_to_account, amount, payment_date, xe
 	payment_entry.posting_date = payment_date
 	payment_entry.paid_from = sales_invoice.debit_to
 	payment_entry.paid_to = paid_to_account
+
+	# Foreign-currency invoices (e.g. USD invoice in a SAR company): the receivable is
+	# in invoice currency, the cash account usually in company currency.
+	company_currency = frappe.get_cached_value("Company", sales_invoice.company, "default_currency")
+	from_currency = frappe.get_cached_value("Account", sales_invoice.debit_to, "account_currency") or company_currency
+	to_currency = frappe.get_cached_value("Account", paid_to_account, "account_currency") or company_currency
+	source_rate = 1 if from_currency == company_currency else (flt(sales_invoice.conversion_rate) or 1)
+	target_rate = source_rate if to_currency == from_currency else 1
+	payment_entry.paid_from_account_currency = from_currency
+	payment_entry.paid_to_account_currency = to_currency
+	payment_entry.source_exchange_rate = source_rate
+	payment_entry.target_exchange_rate = target_rate
 	payment_entry.paid_amount = amount
-	payment_entry.received_amount = amount
+	payment_entry.received_amount = flt(amount * source_rate / target_rate, 2)
 	if frappe.db.exists("Mode of Payment", "Cash"):
 		payment_entry.mode_of_payment = "Cash"
 	payment_entry.reference_no = xero_payment_id or f"Xero-{sales_invoice.custom_xero_invoice_number[:8]}"
