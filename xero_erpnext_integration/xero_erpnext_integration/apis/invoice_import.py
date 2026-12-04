@@ -200,9 +200,13 @@ def _fill_invoice(doc, xero_invoice, settings, client):
 	company_currency = frappe.get_cached_value("Company", doc.company, "default_currency")
 	currency = xero_invoice.get("CurrencyCode") or company_currency
 	doc.currency = currency
-	if currency != company_currency and flt(xero_invoice.get("CurrencyRate")):
-		# Xero rate = foreign units per 1 base unit; ERPNext wants base per 1 foreign
-		doc.conversion_rate = 1 / flt(xero_invoice.get("CurrencyRate"))
+	if currency != company_currency:
+		# Xero's CurrencyRate is relative to the *Xero* base currency (foreign units per
+		# 1 base unit). Only usable when that is also the ERPNext company currency;
+		# otherwise let ERPNext pick its own exchange rate.
+		xero_rate = flt(xero_invoice.get("CurrencyRate"))
+		if xero_rate and _xero_base_currency(client) == company_currency:
+			doc.conversion_rate = 1 / xero_rate
 
 	inclusive = xero_invoice.get("LineAmountTypes") == "Inclusive"
 	account_map = {r.xero_account_code: r.income_account for r in settings.get("account_mapping") or [] if r.income_account}
@@ -327,6 +331,18 @@ def _workflow_states():
 	draft = workflow.states[0].state
 	submitted = next((s.state for s in workflow.states if cint(s.doc_status) == 1), draft)
 	return draft, submitted
+
+
+def _xero_base_currency(client):
+	"""Base currency of the connected Xero organisation (cached for a day)"""
+	key = "xero_base_currency"
+	value = frappe.cache().get_value(key)
+	if not value:
+		organisations = (client.make_request("GET", "/Organisation") or {}).get("Organisations") or [{}]
+		value = organisations[0].get("BaseCurrency")
+		if value:
+			frappe.cache().set_value(key, value, expires_in_sec=86400)
+	return value
 
 
 def _xero_date(xero_invoice, key):
