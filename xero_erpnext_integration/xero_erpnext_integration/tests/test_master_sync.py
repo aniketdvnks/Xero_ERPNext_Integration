@@ -53,22 +53,23 @@ class TestSyncCustomers(MasterSyncTestCase):
 		).insert(ignore_permissions=True)
 
 		new_id, existing_id = _uid(), _uid()
-		page_one = [{"ContactID": _uid(), "Name": f"Bulk {i} {_uid()}"} for i in range(97)]
+		page_one = [{"ContactID": _uid(), "Name": f"Bulk {i} {_uid()}", "IsCustomer": True} for i in range(96)]
 		page_one += [
-			{"ContactID": new_id, "Name": f"Fresh Customer {_uid()}"},
-			{"ContactID": existing_id, "Name": existing_name},
-			{"ContactID": linked_id, "Name": "Whatever"},
+			{"ContactID": new_id, "Name": f"Fresh Customer {_uid()}", "IsCustomer": True},
+			{"ContactID": existing_id, "Name": existing_name, "IsCustomer": True},
+			{"ContactID": linked_id, "Name": "Whatever", "IsCustomer": True},
+			{"ContactID": _uid(), "Name": f"Supplier only {_uid()}", "IsCustomer": False},
 		]
-		page_two = [{"ContactID": _uid(), "Name": "Archived", "ContactStatus": "ARCHIVED"}]
+		page_two = [{"ContactID": _uid(), "Name": "Archived", "ContactStatus": "ARCHIVED", "IsCustomer": True}]
 
 		def contacts(method, endpoint, data, params, headers):
-			self.assertEqual(params["where"], "IsCustomer==true")
+			self.assertNotIn("where", params)
 			return {"Contacts": page_one if params["page"] == 1 else page_two}
 
 		self.responses["/Contacts"] = contacts
 		counts = master_sync.sync_customers(self.client)
 
-		self.assertEqual(counts, {"created": 98, "linked": 1, "already linked": 1, "failed": 0})
+		self.assertEqual(counts, {"created": 97, "linked": 1, "already linked": 1, "failed": 0})
 		self.assertTrue(frappe.db.exists("Customer", {"custom_contact_id": new_id}))
 		self.assertEqual(frappe.db.get_value("Customer", {"customer_name": existing_name}, "custom_contact_id"), existing_id)
 
@@ -106,7 +107,7 @@ class TestRunMasterSync(MasterSyncTestCase):
 		self.responses["/TaxRates"] = {"TaxRates": [{"TaxType": "OUTPUT", "Name": "Tax", "EffectiveRate": 10}]}
 		self.responses["/Accounts"] = {"Accounts": [{"Code": "200", "Name": "Sales"}]}
 		self.responses["/Organisation"] = {"Organisations": [{"BaseCurrency": "USD"}]}
-		self.responses["/Contacts"] = {"Contacts": [{"ContactID": _uid(), "Name": f"MS {_uid()}"}]}
+		self.responses["/Contacts"] = {"Contacts": [{"ContactID": _uid(), "Name": f"MS {_uid()}", "IsCustomer": True}]}
 		self.responses["/Items"] = {"Items": [{"Code": f"MS-{_uid()}", "Name": "MS item", "IsSold": True}]}
 		frappe.db.set_single_value("Xero Settings", "last_master_sync", None)
 

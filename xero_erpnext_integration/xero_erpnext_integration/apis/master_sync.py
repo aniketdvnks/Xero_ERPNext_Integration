@@ -108,13 +108,14 @@ def sync_customers(client, since=None):
 		response = client.make_request(
 			"GET",
 			"/Contacts",
-			params={"where": "IsCustomer==true", "page": page, "summaryOnly": "true"},
+			# Xero rejects where=IsCustomer==true on large contact lists, so filter here
+			params={"page": page},
 			headers=headers,
 		) or {}
 		contacts = response.get("Contacts") or []
 		for contact in contacts:
 			contact_id = contact.get("ContactID")
-			if not contact_id or contact.get("ContactStatus") == "ARCHIVED":
+			if not contact_id or not contact.get("IsCustomer") or contact.get("ContactStatus") == "ARCHIVED":
 				continue
 			if frappe.db.exists("Customer", {"custom_contact_id": contact_id}):
 				counts["already linked"] += 1
