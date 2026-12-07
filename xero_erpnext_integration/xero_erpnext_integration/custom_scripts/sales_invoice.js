@@ -10,12 +10,6 @@ frappe.ui.form.on('Sales Invoice', {
 
     // Sending to Xero happens on the server when the invoice is submitted
     // (custom_scripts/sales_invoice.py on_submit), so a failed push stops the submit.
-    // The 'Sync to Xero' workflow step only checks the customer is linked to Xero.
-    after_workflow_action(frm) {
-        if (!frm.doc.custom_contact_id && frm.doc.workflow_state === 'Draft' && !frm.doc.custom_do_not_sync_to_xero) {
-            frappe.msgprint(__('Please map the contact to Xero first'));
-        }
-    },
 
     customer(frm) {
         update_customer_contact_id(frm);
