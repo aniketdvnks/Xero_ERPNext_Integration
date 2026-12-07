@@ -1,178 +1,182 @@
 # Copyright (c) 2025, nasirucode and Contributors
 # See license.txt
 
-from unittest.mock import MagicMock, patch
+"""Payments ERPNext -> Xero (Payment Entry on_submit / on_cancel / 'Send to Xero')."""
+
+from unittest.mock import patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.utils import flt
 
-XERO_CLIENT_PATH = (
-	"xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.get_xero_client"
+from xero_erpnext_integration.xero_erpnext_integration.apis import payment_entry
+from xero_erpnext_integration.xero_erpnext_integration.tests.test_invoice_import import (
+	XeroImportTestCase,
+	_line,
+	_uid,
+	make_xero_invoice,
 )
 
-
-def _make_mock_payment(payment_type="Receive", xero_invoice_id="xero-inv-id", paid_to="Cash - TC"):
-	payment = MagicMock()
-	payment.payment_type = payment_type
-	payment.paid_amount = 500.0
-	payment.posting_date = frappe.utils.getdate()
-	payment.reference_no = "REF-001"
-	payment.paid_to = paid_to
-
-	ref = MagicMock()
-	ref.reference_doctype = "Sales Invoice"
-	ref.reference_name = "SINV-TEST"
-	payment.references = [ref]
-
-	sinv = MagicMock()
-	sinv.get = lambda k: xero_invoice_id if k == "custom_xero_invoice_number" else None
-
-	payment.get_doc_side_effects = {"Sales Invoice": sinv}
-	return payment
+APIS = "xero_erpnext_integration.xero_erpnext_integration.apis"
+CASH_ACCOUNT = "Cash - XTC"
 
 
-class TestCreatePayment(FrappeTestCase):
-
-	def test_throws_when_payment_type_is_not_receive(self):
-		from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import create_payment
-		mock_payment = _make_mock_payment(payment_type="Pay")
-		self.assertRaises(frappe.ValidationError, create_payment, mock_payment)
-
-	@patch(XERO_CLIENT_PATH)
-	def test_throws_when_no_xero_invoice_id_on_reference(self, mock_factory):
-		mock_factory.return_value = MagicMock()
-
-		from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import create_payment
-		mock_payment = _make_mock_payment(xero_invoice_id=None)
-
-		sinv = MagicMock()
-		sinv.get.return_value = None
-		with patch("frappe.get_doc", return_value=sinv):
-			self.assertRaises(frappe.ValidationError, create_payment, mock_payment)
-
-	@patch(XERO_CLIENT_PATH)
-	def test_successful_create_returns_payment_id(self, mock_factory):
-		mock_client = MagicMock()
-		mock_client.make_request.return_value = {
-			"Payments": [{"PaymentID": "xero-pay-id-001"}]
-		}
-		mock_factory.return_value = mock_client
-
-		mock_payment = _make_mock_payment()
-		sinv = MagicMock()
-		sinv.get.return_value = "xero-inv-id"
-
-		with patch("frappe.get_doc", return_value=sinv), \
-			 patch(
-				"xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.get_account_code",
-				return_value="880",
-			 ):
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import create_payment
-			result = create_payment(mock_payment)
-
-		self.assertEqual(result["status"], "success")
-		self.assertIn("xero-pay-id-001", result["message"])
-
-
-	@patch(XERO_CLIENT_PATH)
-	def test_stores_xero_payment_id_on_payment_entry(self, mock_factory):
-		mock_client = MagicMock()
-		mock_client.make_request.return_value = {
-			"Payments": [{"PaymentID": "xero-pay-id-002"}]
-		}
-		mock_factory.return_value = mock_client
-
-		mock_payment = _make_mock_payment()
-		mock_payment.name = "PE-TEST-0001"
-		mock_payment.get = lambda k, d=None: {"name": "PE-TEST-0001"}.get(k, d)
-		sinv = MagicMock()
-		sinv.get.return_value = "xero-inv-id"
-
-		with patch("frappe.get_doc", return_value=sinv), \
-			 patch("frappe.db.set_value") as mock_set_value, \
-			 patch(
-				"xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.get_account_code",
-				return_value="880",
-			 ):
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import create_payment
-			result = create_payment(mock_payment)
-
-		self.assertEqual(result["status"], "success")
-		mock_set_value.assert_called_once()
-		args = mock_set_value.call_args[0]
-		self.assertEqual(
-			args, ("Payment Entry", "PE-TEST-0001", "custom_xero_payment_id", "xero-pay-id-002")
+class PaymentTestCase(XeroImportTestCase):
+	def setUp(self):
+		super().setUp()
+		for path in (f"{APIS}.payment_entry.get_xero_client", f"{APIS}.base.get_xero_client"):
+			patcher = patch(path, return_value=self.client)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+		self.bank_id = frappe.generate_hash(length=32)
+		self.settings.set(
+			"payment_account_mapping",
+			[{"xero_account_id": self.bank_id, "xero_account_code": "090", "xero_account_name": "Business Bank", "is_default": 1}],
 		)
-		# Payload pushed to Xero references the Xero invoice
-		payload = mock_client.make_request.call_args.kwargs["data"]["Payments"][0]
-		self.assertEqual(payload["Invoice"]["InvoiceID"], "xero-inv-id")
+		self.settings.disable_push_payments_to_xero = 0
+		self.settings.save()
+		frappe.clear_document_cache("Xero Settings", "Xero Settings")
+		self.puts = []
+		self.responses["/Payments"] = self._put_payments
 
-	@patch(XERO_CLIENT_PATH)
-	def test_does_not_store_payment_id_when_missing_in_response(self, mock_factory):
-		mock_client = MagicMock()
-		mock_client.make_request.return_value = {"Payments": [{}]}
-		mock_factory.return_value = mock_client
+	def _put_payments(self, method, endpoint, data, params, headers):
+		if method == "PUT":
+			self.puts.append(data)
+			return {"Payments": [{"PaymentID": f"xp-{_uid()}"} for _ in data["Payments"]]}
+		return {"Payments": []}
 
-		mock_payment = _make_mock_payment()
-		mock_payment.get = lambda k, d=None: {"name": "PE-TEST-0002"}.get(k, d)
-		sinv = MagicMock()
-		sinv.get.return_value = "xero-inv-id"
+	def make_invoice_in_xero(self, amount=100):
+		"""A submitted ERPNext invoice that is in Xero (imported from Xero)"""
+		result = self.sync(make_xero_invoice([_line("Consulting", 1, amount, tax_type="NONE", tax_rate=0)]))
+		self.assertEqual(result["status"], "created", result)
+		return frappe.get_doc("Sales Invoice", result["sales_invoice"])
 
-		with patch("frappe.get_doc", return_value=sinv), \
-			 patch("frappe.db.set_value") as mock_set_value, \
-			 patch(
-				"xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.get_account_code",
-				return_value="880",
-			 ):
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import create_payment
-			create_payment(mock_payment)
+	def make_payment(self, invoice, amount=None, submit=True):
+		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 
-		mock_set_value.assert_not_called()
-
-
-class TestGetAccountCode(FrappeTestCase):
-
-	def test_returns_default_code_880(self):
-		mock_account = MagicMock()
-		with patch("frappe.get_doc", return_value=mock_account):
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import get_account_code
-			result = get_account_code("Cash - _TC")
-		self.assertEqual(result, "880")
-
-	def test_returns_none_on_missing_account(self):
-		# frappe.log_error itself calls frappe.get_doc, so it must be patched as well
-		with patch("frappe.get_doc", side_effect=frappe.DoesNotExistError("Account not found")), \
-			 patch("frappe.log_error") as mock_log:
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import get_account_code
-			result = get_account_code("Non-Existent Account")
-		self.assertIsNone(result)
-		mock_log.assert_called_once()
+		pe = get_payment_entry("Sales Invoice", invoice.name)
+		pe.paid_to = CASH_ACCOUNT
+		pe.reference_no = "BANK-REF-1"
+		pe.reference_date = pe.posting_date
+		if amount is not None:
+			pe.paid_amount = pe.received_amount = amount
+			pe.references[0].allocated_amount = amount
+		pe.insert(ignore_permissions=True)
+		if submit:
+			pe.submit()
+		return pe
 
 
-class TestSyncPaymentToXero(FrappeTestCase):
+class TestPushPayment(PaymentTestCase):
+	def test_payment_against_xero_invoice_is_sent_to_xero(self):
+		invoice = self.make_invoice_in_xero(100)
+		pe = self.make_payment(invoice, amount=40)
 
-	@patch(XERO_CLIENT_PATH)
-	def test_delegates_to_create_payment(self, mock_factory):
-		mock_client = MagicMock()
-		mock_client.make_request.return_value = {
-			"Payments": [{"PaymentID": "xero-pay-999"}]
-		}
-		mock_factory.return_value = mock_client
+		self.assertEqual(len(self.puts), 1)
+		sent = self.puts[0]["Payments"][0]
+		self.assertEqual(sent["Invoice"]["InvoiceID"], invoice.custom_xero_invoice_number)
+		self.assertEqual(sent["Account"], {"AccountID": self.bank_id})
+		self.assertEqual(flt(sent["Amount"]), 40)
+		self.assertIn(pe.name, sent["Reference"])
+		self.assertTrue(frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id").startswith("xp-"))
 
-		mock_payment = _make_mock_payment()
-		sinv = MagicMock()
-		sinv.get.return_value = "xero-inv-id"
+	def test_payment_for_invoice_not_in_xero_is_not_sent(self):
+		invoice = self.make_invoice_in_xero(100)
+		frappe.db.set_value("Sales Invoice", invoice.name, "custom_xero_invoice_number", None)
+		self.make_payment(invoice)
+		self.assertEqual(self.puts, [])
 
-		with patch("frappe.get_doc", side_effect=lambda dt, name=None: (
-			mock_payment if dt == "Payment Entry" else sinv
-		)), \
-			 patch(
-				"xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.get_account_code",
-				return_value="880",
-			 ):
-			from xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry import (
-				sync_payment_to_xero,
-			)
-			result = sync_payment_to_xero("PE-FAKE-001")
+	def test_push_can_be_switched_off(self):
+		frappe.db.set_single_value("Xero Settings", "disable_push_payments_to_xero", 1)
+		frappe.clear_document_cache("Xero Settings", "Xero Settings")
+		self.make_payment(self.make_invoice_in_xero(100))
+		self.assertEqual(self.puts, [])
+
+	def test_payments_synced_from_xero_are_not_sent_back(self):
+		invoice = self.make_invoice_in_xero(100)
+		pe = self.make_payment(invoice, submit=False)
+		pe.custom_xero_payment_id = "from-xero"
+		pe.submit()
+		self.assertEqual(self.puts, [])
+
+	def test_mapped_erpnext_account_wins_over_default(self):
+		mapped_id = frappe.generate_hash(length=32)
+		self.settings.reload()
+		self.settings.append(
+			"payment_account_mapping", {"xero_account_id": mapped_id, "xero_account_code": "091", "erpnext_account": CASH_ACCOUNT}
+		)
+		self.settings.save()
+		frappe.clear_document_cache("Xero Settings", "Xero Settings")
+		self.make_payment(self.make_invoice_in_xero(100))
+		self.assertEqual(self.puts[0]["Payments"][0]["Account"], {"AccountID": mapped_id})
+
+	def test_xero_error_keeps_payment_and_button_resends(self):
+		self.settings.set("payment_account_mapping", [])
+		self.settings.save()
+		frappe.clear_document_cache("Xero Settings", "Xero Settings")
+		invoice = self.make_invoice_in_xero(100)
+
+		with patch("frappe.log_error"):
+			pe = self.make_payment(invoice)
+
+		self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 1)
+		self.assertFalse(frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id"))
+
+		self.settings.reload()
+		self.settings.append("payment_account_mapping", {"xero_account_code": "090", "is_default": 1})
+		self.settings.save()
+		frappe.clear_document_cache("Xero Settings", "Xero Settings")
+		result = payment_entry.send_payment_to_xero(pe.name)
 
 		self.assertEqual(result["status"], "success")
+		self.assertEqual(self.puts[-1]["Payments"][0]["Account"], {"Code": "090"})
+		self.assertTrue(frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id"))
+
+	def test_payment_pushed_from_erpnext_is_not_recorded_again_from_xero(self):
+		from xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice import (
+			create_payment_entry_from_xero,
+		)
+
+		invoice = self.make_invoice_in_xero(100)
+		pe = self.make_payment(invoice, amount=40)
+		pushed_id = frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id")
+		self.responses["/Payments"] = {
+			"Payments": [{"PaymentID": pushed_id, "Amount": 40, "Status": "AUTHORISED", "Date": "/Date(1764806400000+0000)/"}]
+		}
+
+		result = create_payment_entry_from_xero(frappe._dict(name=invoice.name), {"InvoiceID": invoice.custom_xero_invoice_number}, 40)
+
+		self.assertEqual(result["status"], "info", result)
+
+
+class TestCancelPayment(PaymentTestCase):
+	def test_cancel_deletes_payment_in_xero(self):
+		pe = self.make_payment(self.make_invoice_in_xero(100))
+		payment_id = frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id")
+		posts = []
+
+		def payment(method, endpoint, data, params, headers):
+			if method == "POST":
+				posts.append((endpoint, data))
+			return {"Payments": [{"PaymentID": payment_id, "Status": "AUTHORISED"}]}
+
+		self.responses[f"/Payments/{payment_id}"] = payment
+		pe.reload()
+		pe.cancel()
+
+		self.assertEqual(posts, [(f"/Payments/{payment_id}", {"Status": "DELETED"})])
+
+	def test_cancel_is_stopped_when_xero_refuses(self):
+		pe = self.make_payment(self.make_invoice_in_xero(100))
+		payment_id = frappe.db.get_value("Payment Entry", pe.name, "custom_xero_payment_id")
+
+		def refuse(*args):
+			raise Exception("Xero down")
+
+		self.responses[f"/Payments/{payment_id}"] = refuse
+		pe.reload()
+		frappe.db.savepoint("before_cancel")
+		with patch("frappe.log_error"), self.assertRaises(frappe.ValidationError):
+			pe.cancel()
+		# The request is rolled back on the error
+		frappe.db.rollback(save_point="before_cancel")
+		self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 1)

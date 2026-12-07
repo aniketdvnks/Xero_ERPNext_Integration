@@ -17,7 +17,7 @@ def sync_invoice_payments():
 			filters={
 				"custom_xero_invoice_number": ["is", "set"],
 				"status": ["in", ["Draft", "Unpaid", "Overdue", "Partly Paid"]],
-				"workflow_state": ["in", ["Synced to Xero", "Submitted"]]
+				"is_return": 0,
 			},
 			fields=["name", "customer", "grand_total", "outstanding_amount", "custom_xero_invoice_number", "company"]
 		)
@@ -76,10 +76,10 @@ def _parse_xero_date(value):
 
 
 def _submit_draft_invoice(sales_invoice):
-	"""Invoices in 'Synced to Xero' are still drafts in ERPNext; submit before taking payment"""
+	"""Older invoices were sent to Xero while still drafts in ERPNext; submit before taking payment"""
 	if sales_invoice.docstatus != 0:
 		return
-	if sales_invoice.get("workflow_state") == "Synced to Xero":
+	if sales_invoice.get("workflow_state"):
 		sales_invoice.workflow_state = "Submitted"
 	# Already in Xero (and paid there): don't send it again on submit
 	frappe.flags.in_xero_import = True
@@ -127,7 +127,7 @@ def create_payment_entry_from_xero(erpnext_invoice, xero_invoice, amount_paid):
 
 			# Already recorded (synced earlier, or pushed from ERPNext to Xero)?
 			if payment_id and frappe.db.exists(
-				"Payment Entry", {"custom_xero_payment_id": payment_id, "docstatus": ["!=", 2]}
+				"Payment Entry", {"custom_xero_payment_id": ["like", f"%{payment_id}%"], "docstatus": ["!=", 2]}
 			):
 				continue
 
@@ -219,6 +219,28 @@ def _make_payment_entry(sales_invoice, paid_to_account, amount, payment_date, xe
 	return payment_entry
 
 
+def xero_line_items(invoice):
+	"""Xero LineItems for an ERPNext Sales Invoice (credit notes use positive quantities)"""
+	line_items = []
+	for item in invoice.items:
+		line_item = {
+			"Description": item.description or item.item_name,
+			"Quantity": str(abs(flt(item.qty))),
+			"UnitAmount": str(item.rate),
+			"AccountCode": item.get("custom_account_code") or "200",
+		}
+
+		# ERPNext's `rate` is already discounted. Only send DiscountRate together
+		# with the undiscounted price, otherwise Xero applies the discount twice.
+		if item.get("discount_percentage") and item.get("price_list_rate"):
+			line_item["UnitAmount"] = str(item.price_list_rate)
+			line_item["DiscountRate"] = str(item.discount_percentage)
+
+		line_items.append(line_item)
+	return line_items
+
+
+
 @frappe.whitelist()
 def create_invoice(doc, method=None, update_invoice=False):
 	"""Create invoice in Xero"""
@@ -249,23 +271,7 @@ def create_invoice(doc, method=None, update_invoice=False):
 				).format(invoice.customer)
 			)
 
-		# Prepare line items
-		line_items = []
-		for item in invoice.items:
-			line_item = {
-				"Description": item.description or item.item_name,
-				"Quantity": str(item.qty),
-				"UnitAmount": str(item.rate),
-				"AccountCode": item.get("custom_account_code") or "200",
-			}
-
-			# ERPNext's `rate` is already discounted. Only send DiscountRate together
-			# with the undiscounted price, otherwise Xero applies the discount twice.
-			if item.get("discount_percentage") and item.get("price_list_rate"):
-				line_item["UnitAmount"] = str(item.price_list_rate)
-				line_item["DiscountRate"] = str(item.discount_percentage)
-
-			line_items.append(line_item)
+		line_items = xero_line_items(invoice)
 
 		if not invoice.posting_date:
 			frappe.throw(_("Posting date is required for invoice {0}").format(invoice.name))

@@ -4,31 +4,35 @@ from frappe.utils import flt
 
 
 def before_submit(doc, method=None):
-	"""Validate before submitting Sales Invoice"""
-	# Skip validation if sync is disabled
-	if doc.custom_do_not_sync_to_xero:
+	"""An invoice imported as a Xero draft is submitted here automatically once it is approved
+	in Xero. Submitting it by hand would leave it final in ERPNext but a draft in Xero."""
+	if frappe.flags.in_xero_import or doc.get("is_return"):
+		return
+	if not doc.get("custom_imported_from_xero") or not doc.get("custom_xero_invoice_number"):
 		return
 
-	# Check if contact ID exists
-	if doc.custom_contact_id:
-		return
-
-	# Validate required fields for Xero integration
-	if not doc.customer or not doc.contact_person:
+	status = _xero_invoice_status(doc.custom_xero_invoice_number)
+	if status in ("DRAFT", "SUBMITTED"):
 		frappe.throw(
 			_(
-				"Customer and Contact Person are required for Xero integration.<br>"
-				"Please set these fields or check 'Do not Sync to Xero' to proceed."
-			)
+				"This invoice is still a draft in Xero. Approve it in Xero; it is then submitted here automatically."
+			),
+			title=_("Approve in Xero"),
 		)
+	if status in ("VOIDED", "DELETED"):
+		frappe.throw(_("This invoice was {0} in Xero").format(status.lower()))
 
-	# Contact ID missing but required fields present
-	frappe.throw(
-		_(
-			"Xero Contact ID is not found for customer: {0}<br><br>"
-			"Please click the 'Update Contact' button to map or create the contact in Xero."
-		).format(doc.customer)
-	)
+
+def _xero_invoice_status(invoice_id):
+	"""Current Xero status, or None when Xero cannot be reached (then the submit is allowed)"""
+	try:
+		from xero_erpnext_integration.xero_erpnext_integration.apis.base import get_xero_client
+
+		response = get_xero_client().make_request("GET", f"/Invoices/{invoice_id}") or {}
+		return ((response.get("Invoices") or [{}])[0]).get("Status")
+	except Exception:
+		frappe.log_error(title="Xero Invoice Status", message=frappe.get_traceback())
+		return None
 
 
 def on_submit(doc, method=None):
@@ -45,7 +49,7 @@ def on_submit(doc, method=None):
 		return
 
 	if doc.get("is_return"):
-		frappe.msgprint(_("Credit notes are not sent to Xero."), indicator="orange", alert=True)
+		_push_credit_note(doc)
 		return
 
 	if flt(doc.grand_total) <= 0:
@@ -62,6 +66,29 @@ def on_submit(doc, method=None):
 	frappe.msgprint(_("Invoice sent to Xero"), indicator="green", alert=True)
 
 
+def _push_credit_note(doc):
+	from xero_erpnext_integration.xero_erpnext_integration.apis.credit_note import (
+		original_invoice_xero_id,
+		push_credit_note,
+	)
+
+	if not original_invoice_xero_id(doc):
+		frappe.msgprint(
+			_("Credit note not sent to Xero: the original invoice is not in Xero."), indicator="orange", alert=True
+		)
+		return
+	if not flt(doc.grand_total):
+		frappe.msgprint(_("Credit note not sent to Xero: the total is 0."), indicator="orange", alert=True)
+		return
+
+	result = push_credit_note(doc)
+	if result.get("allocated"):
+		message = _("Credit note sent to Xero and applied to the original invoice")
+	else:
+		message = _("Credit note sent to Xero")
+	frappe.msgprint(message, indicator="green", alert=True)
+
+
 def on_cancel(doc, method=None):
 	"""Cancel invoice in Xero when cancelled in ERPNext"""
 	# Skip if no Xero integration or invoice not synced
@@ -69,15 +96,18 @@ def on_cancel(doc, method=None):
 		return
 
 	try:
-		from xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice import (
-			cancel_invoice_in_xero,
-		)
-
-		result = cancel_invoice_in_xero(doc.custom_xero_invoice_number)
-		if result and result.get("status") == "success":
-			frappe.msgprint(
-				_("Invoice cancelled successfully in Xero"), title=_("Success"), indicator="green"
+		if doc.get("is_return"):
+			from xero_erpnext_integration.xero_erpnext_integration.apis.credit_note import (
+				void_credit_note_in_xero as cancel_in_xero,
 			)
+		else:
+			from xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice import (
+				cancel_invoice_in_xero as cancel_in_xero,
+			)
+
+		result = cancel_in_xero(doc.custom_xero_invoice_number)
+		if result and result.get("status") == "success":
+			frappe.msgprint(_("Cancelled in Xero too"), indicator="green", alert=True)
 		elif result and result.get("status") == "info":
 			# Already VOIDED/PAID in Xero (e.g. this cancel came from a Xero void)
 			pass

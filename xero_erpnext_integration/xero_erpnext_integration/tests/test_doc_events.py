@@ -23,8 +23,11 @@ def _make_doc(**kwargs):
 	doc.custom_xero_invoice_number = None
 	doc.custom_do_not_sync_to_xero = 0
 	doc.workflow_state = "Draft"
+	doc.is_return = 0
+	doc.custom_imported_from_xero = 0
 	for k, v in kwargs.items():
 		setattr(doc, k, v)
+	doc.get = lambda key, default=None: getattr(doc, key, default)
 	return doc
 
 
@@ -32,36 +35,49 @@ def _make_doc(**kwargs):
 # before_submit
 # ---------------------------------------------------------------------------
 
+STATUS_PATH = (
+	"xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice._xero_invoice_status"
+)
+
+
 class TestBeforeSubmit(FrappeTestCase):
+	"""Invoices imported as Xero drafts may only be submitted once approved in Xero"""
 
-	def test_skips_validation_when_do_not_sync_enabled(self):
+	def _before_submit(self, doc, xero_status):
 		from xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice import (
 			before_submit,
 		)
-		doc = _make_doc(custom_do_not_sync_to_xero=1, custom_contact_id=None, customer=None)
-		# Should not raise even though customer is None
-		before_submit(doc)
 
-	def test_skips_when_contact_id_already_set(self):
-		from xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice import (
-			before_submit,
-		)
-		doc = _make_doc(custom_contact_id="already-mapped")
-		before_submit(doc)  # Should not raise
+		with patch(STATUS_PATH, return_value=xero_status) as status:
+			before_submit(doc)
+		return status
 
-	def test_throws_when_no_customer_and_contact(self):
-		from xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice import (
-			before_submit,
-		)
-		doc = _make_doc(customer=None, contact_person=None, custom_contact_id=None)
-		self.assertRaises(frappe.ValidationError, before_submit, doc)
+	def test_invoice_made_in_erpnext_is_not_checked(self):
+		status = self._before_submit(_make_doc(custom_xero_invoice_number="x-1"), "DRAFT")
+		status.assert_not_called()
 
-	def test_throws_when_contact_id_missing_but_customer_present(self):
-		from xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice import (
-			before_submit,
-		)
-		doc = _make_doc(customer="_Test Customer", contact_person="Some Contact", custom_contact_id=None)
-		self.assertRaises(frappe.ValidationError, before_submit, doc)
+	def test_imported_draft_cannot_be_submitted_by_hand(self):
+		doc = _make_doc(custom_imported_from_xero=1, custom_xero_invoice_number="x-2")
+		with self.assertRaises(frappe.ValidationError) as error:
+			self._before_submit(doc, "DRAFT")
+		self.assertIn("Approve it in Xero", str(error.exception))
+
+	def test_imported_invoice_approved_in_xero_can_be_submitted(self):
+		doc = _make_doc(custom_imported_from_xero=1, custom_xero_invoice_number="x-3")
+		self._before_submit(doc, "AUTHORISED")  # e.g. kept as draft because totals differed
+
+	def test_xero_unreachable_does_not_block(self):
+		doc = _make_doc(custom_imported_from_xero=1, custom_xero_invoice_number="x-4")
+		self._before_submit(doc, None)
+
+	def test_import_itself_is_not_checked(self):
+		doc = _make_doc(custom_imported_from_xero=1, custom_xero_invoice_number="x-5")
+		frappe.flags.in_xero_import = True
+		try:
+			status = self._before_submit(doc, "DRAFT")
+		finally:
+			frappe.flags.in_xero_import = False
+		status.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

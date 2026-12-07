@@ -1,0 +1,66 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "field_order": [
+  "xero_account_code",
+  "xero_account_name",
+  "xero_account_id",
+  "erpnext_account",
+  "is_default"
+ ],
+ "fields": [
+  {
+   "fieldname": "xero_account_code",
+   "fieldtype": "Data",
+   "label": "Xero Account Code",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "xero_account_name",
+   "fieldtype": "Data",
+   "label": "Xero Account Name",
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "xero_account_id",
+   "fieldtype": "Data",
+   "label": "Xero Account ID",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "description": "Payments received into this ERPNext bank / cash account go to this Xero account",
+   "fieldname": "erpnext_account",
+   "fieldtype": "Link",
+   "label": "ERPNext Bank / Cash Account",
+   "options": "Account",
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "default": "0",
+   "description": "Used when the ERPNext account is not mapped",
+   "fieldname": "is_default",
+   "fieldtype": "Check",
+   "label": "Default",
+   "in_list_view": 1,
+   "columns": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-07 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Xero Erpnext Integration",
+ "name": "Xero Payment Account Mapping",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -72,24 +72,13 @@ def process_voided_invoice(xero_invoice):
 			)
 
 		if not sales_invoices:
-			frappe.log_error(
-				f"No ERPNext invoice found for Xero invoice {invoice_id} ({invoice_number})",
-				"Voided Invoice Sync",
-			)
+			# Voided in Xero but never in ERPNext: nothing to do
 			return
 
 		sales_invoice = sales_invoices[0]
 
-		# Check if invoice is already cancelled
-		if sales_invoice["docstatus"] == 2:
-			frappe.log_error(f"Invoice {sales_invoice['name']} is already cancelled", "Voided Invoice Sync")
-			return
-
-		# Check if invoice is not submitted
+		# Already cancelled, or still a draft: nothing to cancel
 		if sales_invoice["docstatus"] != 1:
-			frappe.log_error(
-				f"Invoice {sales_invoice['name']} is not submitted, cannot cancel", "Voided Invoice Sync"
-			)
 			return
 
 		# Cancel the invoice in ERPNext
@@ -117,10 +106,6 @@ def cancel_invoice_in_erpnext(sales_invoice, xero_invoice_id, xero_invoice_numbe
 			f"Invoice cancelled automatically via scheduler due to VOID status in Xero (Invoice ID: {xero_invoice_id}, Number: {xero_invoice_number})",
 		)
 
-		frappe.log_error(
-			f"Successfully cancelled invoice {sales_invoice['name']} due to VOID in Xero",
-			"Voided Invoice Sync Success",
-		)
 
 	except Exception as e:
 		frappe.log_error(f"Error cancelling invoice {sales_invoice['name']}: {str(e)}", "Voided Invoice Sync")
