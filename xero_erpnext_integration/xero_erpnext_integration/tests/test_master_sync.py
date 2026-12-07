@@ -73,6 +73,32 @@ class TestSyncCustomers(MasterSyncTestCase):
 		self.assertTrue(frappe.db.exists("Customer", {"custom_contact_id": new_id}))
 		self.assertEqual(frappe.db.get_value("Customer", {"customer_name": existing_name}, "custom_contact_id"), existing_id)
 
+	def test_contact_linked_customer_is_linked_not_created(self):
+		contact_id = _uid()
+		customer = frappe.get_doc(
+			{
+				"doctype": "Customer",
+				"customer_name": f"Via Contact {_uid()}",
+				"customer_group": "Commercial",
+				"territory": "United States",
+			}
+		).insert(ignore_permissions=True)
+		frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": f"Person {_uid()}",
+				"custom_contact_id": contact_id,
+				"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+			}
+		).insert(ignore_permissions=True)
+		self.responses["/Contacts"] = {
+			"Contacts": [{"ContactID": contact_id, "Name": "Different Name In Xero", "IsCustomer": True}]
+		}
+		counts = master_sync.sync_customers(self.client)
+		self.assertEqual(counts["linked"], 1)
+		self.assertEqual(counts["created"], 0)
+		self.assertEqual(frappe.db.get_value("Customer", customer.name, "custom_contact_id"), contact_id)
+
 	def test_incremental_sends_if_modified_since(self):
 		self.responses["/Contacts"] = {"Contacts": []}
 		master_sync.sync_customers(self.client, since="2026-12-01 05:00:00")

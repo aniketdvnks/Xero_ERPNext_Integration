@@ -120,11 +120,11 @@ def sync_customers(client, since=None):
 			if frappe.db.exists("Customer", {"custom_contact_id": contact_id}):
 				counts["already linked"] += 1
 				continue
-			name_exists = frappe.db.exists("Customer", {"customer_name": (contact.get("Name") or "").strip()})
+			before = frappe.db.count("Customer")
 			frappe.db.savepoint("xero_contact")
 			try:
 				get_or_create_customer(contact, force_create, client)
-				counts["linked" if name_exists else "created"] += 1
+				counts["created" if frappe.db.count("Customer") > before else "linked"] += 1
 			except Exception:
 				frappe.db.rollback(save_point="xero_contact")
 				counts["failed"] += 1
