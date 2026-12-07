@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 
 def before_submit(doc, method=None):
@@ -30,40 +31,35 @@ def before_submit(doc, method=None):
 	)
 
 
-@frappe.whitelist()
-def on_submit(doc, method=None, sync_to_xero=None):
-	"""Create invoice in Xero after submission"""
-	# Skip if sync is disabled
-	before_submit(doc, method)
-	sync_to_xero = sync_to_xero or doc.custom_do_not_sync_to_xero
-	if sync_to_xero:
+def on_submit(doc, method=None):
+	"""Send the invoice to Xero when it is submitted in ERPNext.
+
+	Runs inside the submit: if Xero rejects the invoice, the submit is rolled back,
+	so ERPNext and Xero never disagree about which invoices are final.
+	"""
+	if frappe.flags.in_xero_import or doc.get("custom_imported_from_xero") or doc.get("custom_do_not_sync_to_xero"):
 		return
 
-	try:
-		from xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice import create_invoice
+	settings = frappe.get_cached_doc("Xero Settings")
+	if not settings.enable or settings.get("disable_push_to_xero"):
+		return
 
-		result = create_invoice(doc.name)
+	if doc.get("is_return"):
+		frappe.msgprint(_("Credit notes are not sent to Xero."), indicator="orange", alert=True)
+		return
 
-		if result and result.get("status") == "success":
-			# Update invoice with Xero ID
-			xero_invoice_id = result.get("data", {}).get("InvoiceID")
-			if xero_invoice_id:
-				frappe.db.set_value("Sales Invoice", doc.name, "custom_xero_invoice_number", xero_invoice_id)
-				frappe.db.commit()
+	if flt(doc.grand_total) <= 0:
+		frappe.msgprint(
+			_("Not sent to Xero: the invoice total is 0 (Xero would mark it as Paid)."),
+			indicator="orange",
+			alert=True,
+		)
+		return
 
-				frappe.msgprint(
-					_("Invoice created successfully in Xero"), title=_("Success"), indicator="green"
-				)
-		else:
-			error_msg = result.get("message", "Unknown error") if result else "No response from Xero"
-			frappe.log_error(
-				f"Failed to create invoice {doc.name} in Xero: {error_msg}", "Xero Create Invoice"
-			)
-			frappe.throw(_("Failed to create invoice in Xero: {0}").format(error_msg))
+	from xero_erpnext_integration.xero_erpnext_integration.apis.sales_invoice import create_invoice
 
-	except Exception as e:
-		frappe.log_error(f"Error creating invoice {doc.name} in Xero: {str(e)}", "Xero Create Invoice")
-		frappe.throw(_("Error creating invoice in Xero: {0}").format(str(e)))
+	create_invoice(doc, update_invoice=bool(doc.get("custom_xero_invoice_number")))
+	frappe.msgprint(_("Invoice sent to Xero"), indicator="green", alert=True)
 
 
 def on_cancel(doc, method=None):

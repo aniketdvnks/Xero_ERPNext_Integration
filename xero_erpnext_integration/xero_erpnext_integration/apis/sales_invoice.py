@@ -81,7 +81,12 @@ def _submit_draft_invoice(sales_invoice):
 		return
 	if sales_invoice.get("workflow_state") == "Synced to Xero":
 		sales_invoice.workflow_state = "Submitted"
-	sales_invoice.submit()
+	# Already in Xero (and paid there): don't send it again on submit
+	frappe.flags.in_xero_import = True
+	try:
+		sales_invoice.submit()
+	finally:
+		frappe.flags.in_xero_import = False
 
 
 def create_payment_entry_from_xero(erpnext_invoice, xero_invoice, amount_paid):
@@ -231,10 +236,18 @@ def create_invoice(doc, method=None, update_invoice=False):
 		else:
 			invoice = frappe.get_doc("Sales Invoice", doc)
 
+		if flt(invoice.grand_total) <= 0:
+			frappe.throw(_("Invoices with a total of 0 are not sent to Xero (Xero would mark them as Paid)"))
+
 		# Get customer contact ID from Xero
 		contact_id = get_customer_contact_id(invoice.customer)
 		if not contact_id:
-			frappe.throw(_("No Xero contact ID found for customer: {0}").format(invoice.customer))
+			frappe.throw(
+				_(
+					"Customer {0} is not linked to a Xero contact. Click 'Sync Contact in Xero', "
+					"or tick 'Do not sync to Xero' on this invoice."
+				).format(invoice.customer)
+			)
 
 		# Prepare line items
 		line_items = []

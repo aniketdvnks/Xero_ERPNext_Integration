@@ -119,6 +119,9 @@ def _skip_reason(xero_invoice, settings):
 	if status not in allowed:
 		return f"Status {status} is not imported"
 
+	if flt(xero_invoice.get("Total")) <= 0:
+		return "Invoice total is 0"
+
 	from_date = settings.get("import_from_date")
 	if from_date and getdate(_xero_date(xero_invoice, "Date")) < getdate(from_date):
 		return f"Invoice date is before {from_date}"
@@ -354,7 +357,7 @@ def _receivable_account(company, currency):
 def _xero_base_currency(client):
 	"""Base currency of the connected Xero organisation (cached for a day)"""
 	key = "xero_base_currency"
-	value = frappe.cache().get_value(key)
+	value = frappe.cache().get_value(key, expires=True)
 	if not value:
 		organisations = (client.make_request("GET", "/Organisation") or {}).get("Organisations") or [{}]
 		value = organisations[0].get("BaseCurrency")
