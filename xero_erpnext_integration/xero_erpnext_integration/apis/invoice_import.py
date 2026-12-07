@@ -397,6 +397,9 @@ def get_or_create_customer(contact, settings, client):
 			"link_name",
 		)
 		if customer:
+			# Store the Xero ID on the Customer too, so later lookups are direct
+			if not frappe.db.get_value("Customer", customer, "custom_contact_id"):
+				frappe.db.set_value("Customer", customer, "custom_contact_id", contact_id, update_modified=False)
 			return customer
 
 	name = (contact.get("Name") or "").strip()
