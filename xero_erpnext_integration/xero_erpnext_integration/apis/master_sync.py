@@ -51,6 +51,7 @@ def run_master_sync(incremental=False, notify_user=None):
 	steps = (
 		(_("Tax rates"), lambda: load_tax_rates(client)),
 		(_("Revenue accounts"), lambda: load_accounts(client)),
+		(_("Bank accounts"), lambda: load_bank_accounts(client)),
 		(_("Base currency"), lambda: refresh_base_currency(client)),
 		(_("Customers"), lambda: sync_customers(client, since)),
 		(_("Items"), lambda: sync_items(client, since)),
@@ -87,6 +88,31 @@ def scheduled_master_sync():
 	if not settings.get_password("access_token", raise_exception=False):
 		return
 	run_master_sync(incremental=bool(settings.get("last_master_sync")))
+
+
+def load_bank_accounts(client):
+	"""Xero accounts that can receive payments, for Xero Settings > Payment Accounts"""
+	accounts = (client.make_request("GET", "/Accounts") or {}).get("Accounts") or []
+	settings = frappe.get_single("Xero Settings")
+	existing = {r.xero_account_id or r.xero_account_code: r for r in settings.payment_account_mapping}
+	added = 0
+	for account in accounts:
+		if account.get("Status") not in (None, "ACTIVE"):
+			continue
+		if account.get("Type") != "BANK" and not account.get("EnablePaymentsToAccount"):
+			continue
+		account_id = account.get("AccountID")
+		row = existing.get(account_id) or existing.get(account.get("Code"))
+		if not row:
+			row = settings.append("payment_account_mapping", {})
+			added += 1
+		row.xero_account_id = account_id
+		row.xero_account_code = account.get("Code")
+		row.xero_account_name = account.get("Name")
+	if len(settings.payment_account_mapping) == 1:
+		settings.payment_account_mapping[0].is_default = 1
+	settings.save()
+	return {"total": len(settings.payment_account_mapping), "added": added}
 
 
 def refresh_base_currency(client):
@@ -248,6 +274,7 @@ def _setup_checks(settings, client=None, full=False):
 		_mapping_checks(settings, add)
 		linked = frappe.db.count("Customer", {"custom_contact_id": ["is", "set"]})
 		add(_("Customers"), "ok" if linked else "warn", _("{0} customers linked to Xero contacts").format(linked))
+		_payment_account_check(settings, add)
 		if settings.webhook_secret:
 			add(_("Real-time sync"), "ok", _("On. Xero sends changes instantly through the webhook."))
 		else:
@@ -309,6 +336,28 @@ def _has_exchange_rate(from_currency, to_currency):
 		return bool(flt(get_exchange_rate(from_currency, to_currency, nowdate())))
 	except Exception:
 		return False
+
+
+def _payment_account_check(settings, add):
+	if cint(settings.get("disable_push_payments_to_xero")):
+		add(_("Payments to Xero"), "ok", _("Off"))
+		return
+	rows = settings.get("payment_account_mapping") or []
+	if not rows:
+		add(
+			_("Payments to Xero"),
+			"warn",
+			_("No Xero bank account yet. Add one in Xero, then click 'Sync Master Data from Xero'."),
+		)
+	elif len(rows) > 1 and not any(r.is_default for r in rows):
+		add(_("Payments to Xero"), "warn", _("Tick one Xero bank account as Default in Payment Accounts"))
+	else:
+		default = next((r for r in rows if r.is_default), rows[0])
+		add(
+			_("Payments to Xero"),
+			"ok",
+			_("Payments go to Xero account {0}").format(default.xero_account_name or default.xero_account_code),
+		)
 
 
 def _mapping_checks(settings, add):

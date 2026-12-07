@@ -18,7 +18,9 @@
   "invoice_sync_section",
   "import_invoices_from_xero",
   "disable_push_to_xero",
+  "disable_push_payments_to_xero",
   "import_draft_invoices",
+  "import_credit_notes",
   "import_from_date",
   "last_import_sync",
   "column_break_import",
@@ -32,6 +34,8 @@
   "tax_mapping",
   "account_mapping_section",
   "account_mapping",
+  "payment_account_section",
+  "payment_account_mapping",
   "authorization_section",
   "client_id",
   "column_break_eoet",
@@ -184,11 +188,26 @@
   },
   {
    "default": "0",
+   "description": "Payments submitted in ERPNext against invoices that are in Xero are sent to Xero",
+   "fieldname": "disable_push_payments_to_xero",
+   "fieldtype": "Check",
+   "label": "Disable Push Payments to Xero"
+  },
+  {
+   "default": "0",
    "fieldname": "import_draft_invoices",
    "fieldtype": "Check",
    "label": "Import Draft Invoices",
    "depends_on": "import_invoices_from_xero",
-   "description": "By default only Approved (AUTHORISED) and PAID invoices are imported. Tick to also import Xero drafts as ERPNext drafts."
+   "description": "Xero draft invoices come in as ERPNext drafts. They are submitted here automatically once approved in Xero, and removed if deleted in Xero."
+  },
+  {
+   "default": "1",
+   "depends_on": "import_invoices_from_xero",
+   "description": "Credit notes created in Xero become returns (credit notes) in ERPNext",
+   "fieldname": "import_credit_notes",
+   "fieldtype": "Check",
+   "label": "Import Credit Notes"
   },
   {
    "fieldname": "import_from_date",
@@ -281,6 +300,20 @@
    "options": "Xero Account Mapping"
   },
   {
+   "collapsible": 0,
+   "depends_on": "eval:!doc.disable_push_payments_to_xero",
+   "description": "Xero bank accounts that ERPNext payments are recorded in. Filled by 'Sync Master Data from Xero'. Pick the matching ERPNext account, or tick one row as Default.",
+   "fieldname": "payment_account_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Accounts (ERPNext → Xero)"
+  },
+  {
+   "fieldname": "payment_account_mapping",
+   "fieldtype": "Table",
+   "label": "Payment Account Mapping",
+   "options": "Xero Payment Account Mapping"
+  },
+  {
    "fieldname": "setup_section",
    "fieldtype": "Section Break",
    "label": "Setup Checklist & Master Data",
@@ -319,7 +352,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-04 12:00:00.000000",
+ "modified": "2026-12-07 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Xero Erpnext Integration",
  "name": "Xero Settings",

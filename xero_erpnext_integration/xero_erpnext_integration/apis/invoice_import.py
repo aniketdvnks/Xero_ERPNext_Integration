@@ -2,7 +2,8 @@
 
 Entry points:
 - sync_invoice_from_xero(): one invoice, used by the webhook and the scheduler
-- import_invoices_from_xero(): scheduler / "Import from Xero Now" button
+- sync_credit_note_from_xero(): one Xero credit note -> ERPNext return
+- import_invoices_from_xero(): scheduler / "Import from Xero Now" button (invoices + credit notes)
 - fetch_tax_rates() / fetch_accounts(): fill the mapping tables in Xero Settings
 """
 
@@ -18,6 +19,7 @@ from frappe.utils import cint, flt, get_datetime, getdate
 from .base import get_xero_client
 
 IMPORT_STATUSES = ("AUTHORISED", "PAID")
+CREDIT_NOTE_TYPE = "ACCRECCREDIT"
 DRAFT_STATUSES = ("DRAFT", "SUBMITTED")
 CANCELLED_STATUSES = ("VOIDED", "DELETED")
 TOTAL_TOLERANCE = 0.01
@@ -138,6 +140,11 @@ def _sync_existing_invoice(doc, xero_invoice, settings, client):
 
 			process_voided_invoice(xero_invoice)
 			return _result("cancelled", invoice_id, "Cancelled in ERPNext", doc.name)
+		if doc.docstatus == 0 and cint(doc.get("custom_imported_from_xero")):
+			# A Xero draft that was deleted (or voided) in Xero: remove the ERPNext draft too
+			name = doc.name
+			frappe.delete_doc("Sales Invoice", name, ignore_permissions=True, force=True)
+			return _result("deleted", invoice_id, f"Draft removed ({status} in Xero)", name)
 		return _result("skipped", invoice_id, f"Invoice is {status} in Xero", doc.name)
 
 	# Only invoices that were created by this import are rebuilt from Xero.
@@ -303,13 +310,23 @@ def _finalise(doc, xero_invoice):
 		# step. The workflow only allows Draft -> Submitted for "Do not sync" invoices, so
 		# store the submitted state first; submit() then sees no state transition to check.
 		doc.db_set(workflow_state_field, _workflow_states()[1], update_modified=False)
-	doc.submit()
+	_submit_from_xero(doc)
 
 	result = _result("created", invoice_id, "Created and submitted", doc.name)
 	if flt(xero_invoice.get("AmountPaid")) > 0:
 		payment = _record_payment(doc, xero_invoice)
 		result["payment"] = payment.get("message")
 	return result
+
+
+def _submit_from_xero(doc):
+	"""Submit without the ERPNext -> Xero push and the 'approve in Xero' check"""
+	previous = frappe.flags.in_xero_import
+	frappe.flags.in_xero_import = True
+	try:
+		doc.submit()
+	finally:
+		frappe.flags.in_xero_import = previous
 
 
 def _record_payment(doc, xero_invoice):
@@ -482,6 +499,209 @@ def _default_leaf(doctype, settings_doctype, fieldname):
 
 
 # ---------------------------------------------------------------------------
+# Credit notes (Xero ACCRECCREDIT -> ERPNext return)
+# ---------------------------------------------------------------------------
+
+
+def sync_credit_note_from_xero(credit_note=None, credit_note_id=None, client=None):
+	"""Create or cancel the ERPNext return (credit note) for one Xero credit note"""
+	client = client or get_xero_client()
+	settings = client.settings
+	credit_note = credit_note or {}
+	credit_note_id = credit_note_id or credit_note.get("CreditNoteID")
+	if credit_note.get("Type") and credit_note.get("Type") != CREDIT_NOTE_TYPE:
+		return _result("skipped", credit_note_id, "Not a sales credit note")
+
+	lock = _get_lock(credit_note_id)
+	try:
+		existing = _find_existing_invoice(
+			{"InvoiceID": credit_note_id, "InvoiceNumber": credit_note.get("CreditNoteNumber")}
+		)
+		status = credit_note.get("Status")
+		if existing:
+			if status in CANCELLED_STATUSES and existing.docstatus == 1:
+				from ..schedulers.voided_invoice_sync import process_voided_invoice
+
+				process_voided_invoice({"InvoiceID": credit_note_id, "InvoiceNumber": credit_note.get("CreditNoteNumber")})
+				return _result("cancelled", credit_note_id, "Cancelled in ERPNext", existing.name)
+			return _result("skipped", credit_note_id, "Already in ERPNext", existing.name)
+
+		if not cint(settings.get("import_invoices_from_xero")) or not _is_on(settings, "import_credit_notes"):
+			return _result("skipped", credit_note_id, "Import of credit notes is disabled")
+
+		# The single credit note has the allocations (which invoice it was applied to)
+		full = (client.make_request("GET", f"/CreditNotes/{credit_note_id}") or {}).get("CreditNotes") or []
+		credit_note = full[0] if full else credit_note
+		if credit_note.get("Type") != CREDIT_NOTE_TYPE:
+			return _result("skipped", credit_note_id, "Not a sales credit note")
+
+		reason = _credit_note_skip_reason(credit_note, settings)
+		if reason:
+			return _result("skipped", credit_note_id, reason)
+		return _create_credit_note(credit_note, settings, client)
+	finally:
+		if lock:
+			try:
+				lock.release()
+			except Exception:
+				pass
+
+
+def _is_on(settings, fieldname):
+	"""Check fields added later are empty on existing sites until saved: treat empty as on"""
+	value = settings.get(fieldname)
+	return True if value is None or value == "" else bool(cint(value))
+
+
+def _credit_note_skip_reason(credit_note, settings):
+	if credit_note.get("Status") not in IMPORT_STATUSES:
+		return f"Status {credit_note.get('Status')} is not imported"
+	if flt(credit_note.get("Total")) <= 0:
+		return "Credit note total is 0"
+	from_date = settings.get("import_from_date")
+	if from_date and getdate(_xero_date(credit_note, "Date")) < getdate(from_date):
+		return f"Credit note date is before {from_date}"
+	return None
+
+
+def _create_credit_note(credit_note, settings, client):
+	if not settings.get("default_company"):
+		frappe.throw(_("Set the Company in Xero Settings before importing credit notes"), XeroImportError)
+
+	as_invoice = dict(
+		credit_note,
+		InvoiceID=credit_note.get("CreditNoteID"),
+		InvoiceNumber=credit_note.get("CreditNoteNumber"),
+		DueDate=None,
+		DueDateString=None,
+	)
+	original = _allocated_invoice(credit_note)
+
+	messages_before = len(frappe.local.message_log or [])
+	frappe.db.savepoint("xero_credit_note")
+	try:
+		doc = _build_credit_note(as_invoice, settings, client, original)
+		doc.insert(ignore_permissions=True)
+		# ERPNext warns about lines it cannot link to the invoice; not useful here
+		del frappe.local.message_log[messages_before:]
+	except frappe.ValidationError:
+		if not original:
+			raise
+		# ERPNext only links a return to an invoice when the lines match that invoice
+		frappe.db.rollback(save_point="xero_credit_note")
+		del frappe.local.message_log[messages_before:]
+		doc = _build_credit_note(as_invoice, settings, client, None)
+		doc.insert(ignore_permissions=True)
+		doc.add_comment(
+			"Comment",
+			_(
+				"In Xero this credit note is applied to {0}, but its lines differ from that invoice, "
+				"so it was created as a separate credit note. Reconcile it against {0} if needed."
+			).format(original),
+		)
+	return _finalise_credit_note(doc, credit_note)
+
+
+def _allocated_invoice(credit_note):
+	for allocation in credit_note.get("Allocations") or []:
+		invoice_id = (allocation.get("Invoice") or {}).get("InvoiceID")
+		if not invoice_id:
+			continue
+		name = frappe.db.get_value(
+			"Sales Invoice", {"custom_xero_invoice_number": invoice_id, "docstatus": 1, "is_return": 0}, "name"
+		)
+		if name:
+			return name
+	return None
+
+
+def _build_credit_note(as_invoice, settings, client, original):
+	doc = frappe.new_doc("Sales Invoice")
+	doc.company = settings.default_company
+	doc.is_return = 1
+	doc.custom_imported_from_xero = 1
+	doc.custom_xero_invoice_number = as_invoice.get("InvoiceID")
+	if original:
+		doc.return_against = original
+		# Applied to the invoice in Xero: reduce that invoice's outstanding here too
+		doc.update_outstanding_for_self = 0
+	_fill_invoice(doc, as_invoice, settings, client)
+	doc.remarks = f"Imported from Xero credit note {as_invoice.get('InvoiceNumber') or as_invoice.get('InvoiceID')}"
+	for item in doc.items:
+		item.qty = -abs(flt(item.qty))
+	for tax in doc.taxes:
+		tax.tax_amount = -flt(tax.tax_amount)
+	if original:
+		_link_returned_rows(doc, original)
+
+	workflow_state_field = _workflow_state_field()
+	if workflow_state_field:
+		doc.set(workflow_state_field, _workflow_states()[0])
+	return doc
+
+
+def _link_returned_rows(doc, original):
+	"""Link each credit note line to the invoice line it returns, so ERPNext tracks returned qty"""
+	available = frappe.get_all(
+		"Sales Invoice Item", filters={"parent": original}, fields=["name", "item_code"], order_by="idx"
+	)
+	for item in doc.items:
+		match = next((row for row in available if row.item_code == item.item_code), None)
+		if match:
+			item.sales_invoice_item = match.name
+			available.remove(match)
+
+
+def _finalise_credit_note(doc, credit_note):
+	credit_note_id = credit_note.get("CreditNoteID")
+	xero_total = flt(credit_note.get("Total"))
+	if abs(flt(doc.grand_total) + xero_total) > TOTAL_TOLERANCE:
+		message = _(
+			"Total {0} does not match Xero credit note total -{1}. Kept as draft, please check items and taxes."
+		).format(doc.grand_total, xero_total)
+		doc.add_comment("Comment", message)
+		frappe.log_error(title="Xero Credit Note Import", message=f"{doc.name}: {message}")
+		return _result("draft", credit_note_id, message, doc.name)
+
+	workflow_state_field = _workflow_state_field()
+	if workflow_state_field:
+		doc.db_set(workflow_state_field, _workflow_states()[1], update_modified=False)
+	_submit_from_xero(doc)
+	return _result("created", credit_note_id, "Credit note created and submitted", doc.name)
+
+
+def _import_credit_notes(client, headers, summary, errors):
+	page = 1
+	while True:
+		response = client.make_request(
+			"GET",
+			"/CreditNotes",
+			params={"where": f'Type=="{CREDIT_NOTE_TYPE}"', "page": page, "order": "UpdatedDateUTC"},
+			headers=headers,
+		) or {}
+		credit_notes = response.get("CreditNotes") or []
+
+		for credit_note in credit_notes:
+			try:
+				result = sync_credit_note_from_xero(credit_note=credit_note, client=client)
+				summary[f"credit note {result['status']}"] += 1
+				frappe.db.commit()
+			except Exception as e:
+				frappe.db.rollback()
+				summary["credit note error"] += 1
+				errors.append(f"{credit_note.get('CreditNoteNumber')}: {e}")
+				frappe.log_error(
+					title="Xero Credit Note Import",
+					message=f"Failed to import Xero credit note {credit_note.get('CreditNoteNumber')} "
+					f"({credit_note.get('CreditNoteID')}): {frappe.get_traceback()}",
+				)
+
+		if len(credit_notes) < XERO_PAGE_SIZE:
+			break
+		page += 1
+
+
+# ---------------------------------------------------------------------------
 # Bulk import (scheduler + button)
 # ---------------------------------------------------------------------------
 
@@ -537,6 +757,9 @@ def import_invoices_from_xero():
 		if len(invoices) < XERO_PAGE_SIZE:
 			break
 		page += 1
+
+	if _is_on(settings, "import_credit_notes"):
+		_import_credit_notes(client, headers, summary, errors)
 
 	frappe.db.set_single_value("Xero Settings", "last_import_sync", started_at)
 	frappe.db.commit()

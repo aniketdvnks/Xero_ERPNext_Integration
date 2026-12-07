@@ -5,6 +5,12 @@ frappe.ui.form.on('Sales Invoice', {
         if(frm.doc.status != 'Draft'){
             frm.set_df_property('custom_do_not_sync_to_xero', 'read_only', 1);
         }
+        if (frm.doc.docstatus === 0 && frm.doc.custom_imported_from_xero && frm.doc.custom_xero_invoice_number) {
+            frm.dashboard.set_headline_alert(
+                __('Imported from Xero. If it is a draft in Xero, approve it there: it is then submitted here automatically.'),
+                'blue'
+            );
+        }
     },
 
 
@@ -26,7 +32,7 @@ frappe.ui.form.on('Sales Invoice', {
 
 function add_xero_buttons(frm) {
     const canSyncContact = !frm.is_new() && frm.doc.customer && frm.doc.contact_person && !frm.doc.custom_do_not_sync_to_xero && !frm.doc.custom_contact_id;
-    const canSyncInvoice = !frm.doc.custom_xero_invoice_number && frm.doc.docstatus === 1 && !frm.doc.custom_do_not_sync_to_xero;
+    const canSyncInvoice = !frm.doc.custom_xero_invoice_number && frm.doc.docstatus === 1 && !frm.doc.custom_do_not_sync_to_xero && !frm.doc.is_return;
     const canEnableSync = frm.doc.custom_do_not_sync_to_xero && frm.doc.docstatus === 1;
 
     if (canSyncContact) {
@@ -93,13 +99,9 @@ function set_status_indicator(frm){
         'Submitted': {
             color: 'blue',
             label: __(`${frm.doc.status} - Submitted`)
-        },
-        'Synced to Xero': {
-            color: 'green',
-            label: __(`${frm.doc.status} - Synced to Xero`)
         }
     };
-    if(frm.doc.workflow_state){
+    if(statusConfig[frm.doc.workflow_state]){
         frm.page.set_indicator(
             statusConfig[frm.doc.workflow_state].label,
             statusConfig[frm.doc.workflow_state].color,
@@ -129,7 +131,6 @@ function update_customer_contact_id(frm, autoSave = false) {
                     if (autoSave) frm.save();
                 } else {
                     frm.set_value('custom_contact_id', '');
-                    frm.set_value('workflow_state', 'Draft');
                     if (autoSave) frm.save();
                 }
             }

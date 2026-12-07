@@ -96,13 +96,22 @@ class TestWorkflowFixtures(FrappeTestCase):
 		)
 		self.assertIn("Draft", states)
 
-	def test_workflow_has_synced_to_xero_state(self):
+	def test_workflow_has_no_synced_to_xero_state(self):
+		"""Invoices go to Xero on submit; the old 'Synced to Xero' step is gone"""
 		states = frappe.get_all(
 			"Workflow Document State",
 			filters={"parent": "Sales Invoice Sync to Xero"},
 			pluck="state",
 		)
-		self.assertIn("Synced to Xero", states)
+		self.assertNotIn("Synced to Xero", states)
+		transitions = frappe.get_all(
+			"Workflow Transition",
+			filters={"parent": "Sales Invoice Sync to Xero"},
+			fields=["state", "action", "next_state"],
+		)
+		self.assertEqual(
+			[(t.state, t.action, t.next_state) for t in transitions], [("Draft", "Submit", "Submitted")]
+		)
 
 	def test_workflow_has_submitted_state(self):
 		states = frappe.get_all(

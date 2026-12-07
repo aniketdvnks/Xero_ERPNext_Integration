@@ -4,3 +4,5 @@
 
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
+xero_erpnext_integration.patches.move_invoices_out_of_synced_to_xero
+xero_erpnext_integration.patches.turn_on_credit_note_import

@@ -172,7 +172,7 @@ class TestCreateInvoice(FrappeTestCase):
 		mock_factory.return_value = mock_client
 		mock_invoice = self._make_mock_invoice(
 			custom_xero_invoice_number=MOCK_INVOICE_ID,
-			workflow_state="Synced to Xero",
+			workflow_state="Submitted",
 		)
 
 		with patch(
@@ -574,7 +574,7 @@ class TestCreatePaymentEntryFromXero(FrappeTestCase):
 				"enabled": 1,
 			}).insert(ignore_permissions=True)
 
-	def _make_invoice(self, amount, xero_id, workflow_state="Synced to Xero"):
+	def _make_invoice(self, amount, xero_id, workflow_state="Draft"):
 		si = frappe.get_doc({
 			"doctype": "Sales Invoice",
 			"customer": self.customer,
@@ -702,7 +702,7 @@ class TestCreatePaymentEntryFromXero(FrappeTestCase):
 		self.assertEqual(result["status"], "error")
 		si.reload()
 		self.assertEqual(si.docstatus, 0)
-		self.assertEqual(si.workflow_state, "Synced to Xero")
+		self.assertEqual(si.workflow_state, "Draft")
 
 	def test_amount_is_capped_at_outstanding(self):
 		si = self._make_invoice(100, "xero-inv-pay-006")
