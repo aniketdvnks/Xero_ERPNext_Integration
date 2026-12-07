@@ -67,7 +67,7 @@ scheduler_events = {
 # Document Events
 doc_events = {
 	"Sales Invoice": {
-		# "on_submit": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.on_submit",
+		"on_submit": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.on_submit",
 		"on_cancel": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.on_cancel",
 		# "before_submit": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.before_submit",
 	}
@@ -78,8 +78,6 @@ fixtures = [
 	{"doctype": "Property Setter", "filters": [["module", "=", "Xero Erpnext Integration"]]},
 	{"dt": "Workflow", "filters": [["document_type", "=", "Sales Invoice"]]},
 	{"dt": "Workflow State"},
-	{"dt": "Workflow Transition", "filters": [["parent", "=", "Sales Invoice Sync to Xero"]]},
-	{"dt": "Workflow Document State", "filters": [["parent", "=", "Sales Invoice Sync to Xero"]]},
 	{"dt": "Workflow Action Master"},
 ]
 

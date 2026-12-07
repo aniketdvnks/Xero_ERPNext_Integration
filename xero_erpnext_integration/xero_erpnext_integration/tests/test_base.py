@@ -39,7 +39,22 @@ def _mock_settings(**overrides):
 # XeroAPIClient.refresh_access_token
 # ---------------------------------------------------------------------------
 
+BASE = "xero_erpnext_integration.xero_erpnext_integration.apis.base"
+
+
+def _clear_token_cache():
+	frappe.cache().delete_value("xero_oauth_tokens")
+
+
 class TestRefreshAccessToken(FrappeTestCase):
+
+	def setUp(self):
+		_clear_token_cache()
+		self.addCleanup(_clear_token_cache)
+		patcher = patch(f"{BASE}._persist_tokens")
+		self.persist = patcher.start()
+		self.addCleanup(patcher.stop)
+		self.addCleanup(frappe.db.after_rollback.reset)
 
 	def test_returns_true_on_successful_refresh(self):
 		mock_settings = _mock_settings()
@@ -58,7 +73,56 @@ class TestRefreshAccessToken(FrappeTestCase):
 			result = client.refresh_access_token()
 
 		self.assertTrue(result)
-		self.assertEqual(mock_settings.access_token, "new-access-token")
+		self.assertEqual(client.access_token, "new-access-token")
+		self.assertEqual(client.refresh_token, "new-refresh-token")
+		self.assertEqual(client.headers["Authorization"], "Bearer new-access-token")
+		# Saved to the DB and shared with other processes
+		saved = self.persist.call_args.args[0]
+		self.assertEqual(saved["refresh_token"], "new-refresh-token")
+		self.assertEqual(frappe.cache().get_value("xero_oauth_tokens", expires=True)["access_token"], "new-access-token")
+
+		# A rollback by the caller writes the tokens again
+		self.persist.reset_mock()
+		frappe.db.after_rollback.run()
+		self.persist.assert_called_once()
+		self.assertTrue(self.persist.call_args.kwargs["commit"])
+
+	def test_uses_tokens_refreshed_by_another_process(self):
+		mock_settings = _mock_settings()
+		with patch(SETTINGS_PATH, return_value=mock_settings), patch(REQUESTS_POST) as post:
+			from xero_erpnext_integration.xero_erpnext_integration.apis.base import XeroAPIClient
+
+			client = XeroAPIClient()
+			# Another worker refreshed after this client was created
+			frappe.cache().set_value(
+				"xero_oauth_tokens",
+				{
+					"access_token": "other-access",
+					"refresh_token": "other-refresh",
+					"expires_at": (datetime.now() + timedelta(minutes=30)).isoformat(),
+				},
+			)
+			self.assertTrue(client.refresh_access_token())
+
+		post.assert_not_called()
+		self.assertEqual(client.access_token, "other-access")
+		self.assertEqual(client.refresh_token, "other-refresh")
+
+	def test_new_client_prefers_shared_tokens(self):
+		frappe.cache().set_value(
+			"xero_oauth_tokens",
+			{
+				"access_token": "shared-access",
+				"refresh_token": "shared-refresh",
+				"expires_at": (datetime.now() + timedelta(minutes=30)).isoformat(),
+			},
+		)
+		with patch(SETTINGS_PATH, return_value=_mock_settings()):
+			from xero_erpnext_integration.xero_erpnext_integration.apis.base import XeroAPIClient
+
+			client = XeroAPIClient()
+		self.assertEqual(client.access_token, "shared-access")
+		self.assertEqual(client.headers["Authorization"], "Bearer shared-access")
 
 	def test_returns_false_when_refresh_fails(self):
 		mock_settings = _mock_settings()
@@ -92,6 +156,9 @@ class TestRefreshAccessToken(FrappeTestCase):
 
 class TestEnsureValidToken(FrappeTestCase):
 
+	def setUp(self):
+		_clear_token_cache()
+
 	def test_throws_when_no_access_token(self):
 		mock_settings = _mock_settings(access_token=None)
 
@@ -116,7 +183,7 @@ class TestEnsureValidToken(FrappeTestCase):
 			 ) as mock_refresh:
 			from xero_erpnext_integration.xero_erpnext_integration.apis.base import XeroAPIClient
 			client = XeroAPIClient()
-			client.settings.token_expires_at = expired_time
+			client.token_expires_at = expired_time
 			client._ensure_valid_token()
 
 		mock_refresh.assert_called_once()
@@ -127,6 +194,9 @@ class TestEnsureValidToken(FrappeTestCase):
 # ---------------------------------------------------------------------------
 
 class TestMakeRequest(FrappeTestCase):
+
+	def setUp(self):
+		_clear_token_cache()
 
 	def test_successful_get_returns_parsed_json(self):
 		mock_settings = _mock_settings()

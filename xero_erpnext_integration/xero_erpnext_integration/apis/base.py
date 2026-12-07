@@ -18,6 +18,36 @@ class SupportedHTTPMethod(Enum):
 	DELETE = "DELETE"
 
 
+TOKEN_CACHE_KEY = "xero_oauth_tokens"
+TOKEN_CACHE_TTL = 60 * 24 * 3600  # Xero refresh tokens live 60 days
+
+
+def _cached_tokens():
+	try:
+		return frappe.cache().get_value(TOKEN_CACHE_KEY, expires=True)
+	except Exception:
+		return None
+
+
+def _expiring(expires_at, minutes=5):
+	if not expires_at:
+		return True
+	if isinstance(expires_at, str):
+		expires_at = datetime.fromisoformat(expires_at)
+	return datetime.now() >= expires_at - timedelta(minutes=minutes)
+
+
+def _persist_tokens(tokens, commit=False):
+	"""Write tokens straight to the DB (no doc.save(): avoids clashing with other saves)"""
+	from frappe.utils.password import set_encrypted_password
+
+	set_encrypted_password("Xero Settings", "Xero Settings", tokens["access_token"], "access_token")
+	set_encrypted_password("Xero Settings", "Xero Settings", tokens["refresh_token"], "refresh_token")
+	frappe.db.set_single_value("Xero Settings", "token_expires_at", tokens["expires_at"])
+	if commit:
+		frappe.db.commit()
+
+
 class XeroAPIClient:
 	"""
 	Xero API Client for OAuth 2.0 authentication and API calls
@@ -40,6 +70,7 @@ class XeroAPIClient:
 		# Password fields hold only a "****" mask on the doc; read the real values
 		self.access_token = self.settings.get_password("access_token", raise_exception=False)
 		self.refresh_token = self.settings.get_password("refresh_token", raise_exception=False)
+		self.token_expires_at = self.settings.token_expires_at
 		self.tenant_id = self.settings.tenant_id
 
 		# Initialize headers
@@ -50,6 +81,12 @@ class XeroAPIClient:
 
 		if self.tenant_id:
 			self.headers["Xero-Tenant-Id"] = self.tenant_id
+
+		# Another process may have refreshed the tokens after this request read the
+		# settings (or its DB write was rolled back): the shared copy is the latest
+		cached = _cached_tokens()
+		if cached and self.refresh_token and cached.get("refresh_token"):
+			self._use_tokens(cached)
 
 	def get_authorization_url(self, state=None):
 		"""Generate OAuth 2.0 authorization URL"""
@@ -134,6 +171,7 @@ class XeroAPIClient:
 				self.settings.access_token = access_token
 				self.settings.refresh_token = refresh_token
 				self.settings.scope = scope
+				frappe.cache().delete_value(TOKEN_CACHE_KEY)
 
 				# Calculate expiry time
 				expires_at = datetime.now() + timedelta(seconds=expires_in)
@@ -256,10 +294,32 @@ class XeroAPIClient:
 			frappe.log_error(f"Failed to get tenant info: {str(e)}", "Xero Tenant Info")
 
 	def refresh_access_token(self):
-		"""Refresh access token using refresh token"""
+		"""Refresh the access token, safely across processes.
+
+		Xero rotates the refresh token on every refresh, so two jobs refreshing at the
+		same time, or a refresh lost to a rollback, can lock the integration out.
+		- a Redis lock lets only one process refresh at a time
+		- the new tokens are shared through Redis, so waiting processes reuse them
+		- they are written to the DB again after a rollback, so they are never lost
+		"""
+		if not self.refresh_token:
+			return False
+
+		lock = None
 		try:
-			if not self.refresh_token:
+			lock = frappe.cache().lock(f"{frappe.local.site}:xero_token_refresh", timeout=60, blocking_timeout=60)
+			if not lock.acquire():
+				frappe.log_error(title="Xero Token Refresh", message="Timed out waiting for the token refresh lock")
 				return False
+		except Exception:
+			lock = None  # Redis unavailable: refresh without the lock
+
+		try:
+			# Someone else refreshed while we waited: use their tokens
+			cached = _cached_tokens()
+			if cached and cached.get("refresh_token") != self.refresh_token and not _expiring(cached.get("expires_at")):
+				self._use_tokens(cached)
+				return True
 
 			token_data = {
 				"grant_type": "refresh_token",
@@ -267,48 +327,41 @@ class XeroAPIClient:
 				"client_id": self.client_id,
 				"client_secret": self.client_secret,
 			}
+			headers = {"Content-Type": "application/x-www-form-urlencoded"}
+			response = requests.post(self.token_url, data=token_data, headers=headers, timeout=30)
 
-			auth_header = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
-
-			headers = {
-				# "Authorization": f"Basic {auth_header}",
-				"Content-Type": "application/x-www-form-urlencoded"
-			}
-
-			response = requests.post(self.token_url, data=token_data, headers=headers)
-
-			if response.status_code == 200:
-				token_data = response.json()
-
-				# Update tokens (keep plain copies: save() masks the Password fields)
-				self.access_token = token_data.get("access_token")
-				self.settings.access_token = self.access_token
-				if token_data.get("refresh_token"):
-					self.refresh_token = token_data.get("refresh_token")
-					self.settings.refresh_token = self.refresh_token
-
-				# Update expiry
-				expires_in = token_data.get("expires_in", 1800)
-				expires_at = datetime.now() + timedelta(seconds=expires_in)
-				self.settings.token_expires_at = expires_at
-
-				# Save settings
-				self.settings.save()
-
-				# Update headers
-				self.headers["Authorization"] = f"Bearer {self.access_token}"
-
-				return True
-			else:
-				frappe.log_error(
-					title="Xero Token Refresh",
-					message=f"Token refresh failed: {response.text}",
-				)
+			if response.status_code != 200:
+				frappe.log_error(title="Xero Token Refresh", message=f"Token refresh failed: {response.text}")
 				return False
+
+			result = response.json()
+			tokens = {
+				"access_token": result.get("access_token"),
+				"refresh_token": result.get("refresh_token") or self.refresh_token,
+				"expires_at": (datetime.now() + timedelta(seconds=result.get("expires_in", 1800))).isoformat(),
+			}
+			frappe.cache().set_value(TOKEN_CACHE_KEY, tokens, expires_in_sec=TOKEN_CACHE_TTL)
+			self._use_tokens(tokens)
+			_persist_tokens(tokens)
+			# If the caller rolls back, write the tokens again so they are not lost
+			frappe.db.after_rollback.add(lambda: _persist_tokens(tokens, commit=True))
+			return True
 
 		except Exception as e:
 			frappe.log_error(title="Xero Token Refresh", message=f"Token refresh error: {str(e)}")
 			return False
+		finally:
+			if lock:
+				try:
+					lock.release()
+				except Exception:
+					pass
+
+	def _use_tokens(self, tokens):
+		self.access_token = tokens["access_token"]
+		self.refresh_token = tokens["refresh_token"]
+		self.token_expires_at = tokens.get("expires_at")
+		self.headers["Authorization"] = f"Bearer {self.access_token}"
 
 	def _ensure_valid_token(self):
 		"""Ensure we have a valid access token"""
@@ -316,13 +369,9 @@ class XeroAPIClient:
 			frappe.throw(_("No access token available. Please authorize the application."))
 
 		# Check if token is expired
-		if self.settings.token_expires_at:
-			expires_at = self.settings.token_expires_at
-			if isinstance(expires_at, str):
-				expires_at = datetime.fromisoformat(expires_at)
-
+		if self.token_expires_at:
 			# Refresh if expires in next 5 minutes
-			if datetime.now() >= expires_at - timedelta(minutes=5):
+			if _expiring(self.token_expires_at):
 				if not self.refresh_access_token():
 					frappe.throw(_("Failed to refresh access token. Please re-authorize the application."))
 
