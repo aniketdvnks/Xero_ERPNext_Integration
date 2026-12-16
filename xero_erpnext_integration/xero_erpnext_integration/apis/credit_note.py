@@ -10,7 +10,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate
 
+from . import zatca
 from .base import get_xero_client
+from .zatca import zatca_reference
 
 
 def push_credit_note(doc):
@@ -21,6 +23,8 @@ def push_credit_note(doc):
 	if not original_xero_id:
 		frappe.throw(_("The original invoice {0} is not in Xero").format(doc.return_against or ""))
 
+	zatca.check_can_push(doc)
+
 	contact_id = get_customer_contact_id(doc.customer)
 	if not contact_id:
 		frappe.throw(_("Customer {0} is not linked to a Xero contact").format(doc.customer))
@@ -29,7 +33,7 @@ def push_credit_note(doc):
 		"Type": "ACCRECCREDIT",
 		"Contact": {"ContactID": contact_id},
 		"CreditNoteNumber": doc.name,
-		"Reference": f"{doc.name} (return against {doc.return_against})"[:255],
+		"Reference": zatca_reference(doc.name, f"{doc.name} (return against {doc.return_against})"),
 		"DateString": getdate(doc.posting_date).strftime("%Y-%m-%d"),
 		"LineAmountTypes": "Exclusive",
 		"LineItems": xero_line_items(doc),

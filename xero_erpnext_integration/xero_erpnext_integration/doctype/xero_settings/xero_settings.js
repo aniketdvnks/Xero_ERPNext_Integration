@@ -221,7 +221,7 @@ function authorize(frm) {
 			redirect_uri: frm.doc.redirect_uri,
 			scope:
 				frm.doc.scope ||
-				"openid profile email accounting.transactions offline_access accounting.contacts",
+				"openid profile email accounting.transactions offline_access accounting.contacts accounting.settings accounting.attachments",
 			state: state,
 		}).toString();
 

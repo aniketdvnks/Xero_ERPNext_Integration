@@ -64,7 +64,7 @@ class XeroAPIClient:
 		self.client_id = self.settings.client_id
 		self.client_secret = self.settings.get_password("client_secret", raise_exception=False)
 		self.redirect_uri = self.settings.redirect_uri
-		self.scope = "accounting.transactions accounting.contacts accounting.settings offline_access"
+		self.scope = "accounting.transactions accounting.contacts accounting.settings accounting.attachments offline_access"
 
 		# Current session tokens
 		# Password fields hold only a "****" mask on the doc; read the real values
@@ -446,6 +446,33 @@ class XeroAPIClient:
 			self._log_response(response)
 			frappe.log_error(title="Xero API Request", message=f"API request failed: {str(e)}")
 			raise
+
+	def upload_attachment(self, endpoint, content, content_type, include_online=True):
+		"""PUT a file to a Xero attachments endpoint, e.g. /Invoices/{id}/Attachments/{file name}.
+
+		include_online shows the file on Xero's online invoice, so the customer sees it too."""
+		self._ensure_valid_token()
+		url = f"{self.base_url}/{endpoint.lstrip('/')}"
+		params = {"IncludeOnline": "true"} if include_online else None
+		response = None
+		for attempt in range(2):
+			headers = self.headers.copy()
+			headers["Content-Type"] = content_type
+			response = requests.put(url, headers=headers, params=params, data=content)
+			if attempt == 0:
+				self._log_request("PUT", url, {"file": endpoint.rsplit("/", 1)[-1], "bytes": len(content)}, params, response)
+			else:
+				self._log_response(response)
+			if response.status_code == 401 and attempt == 0 and self.refresh_access_token():
+				continue
+			break
+
+		if response.status_code in (200, 201):
+			try:
+				return response.json()
+			except ValueError:
+				return {"message": "Success"}
+		frappe.throw(_("Xero attachment upload failed: {0} - {1}").format(response.status_code, response.text[:500]))
 
 	def test_connection(self):
 		"""Test connection to Xero API"""
