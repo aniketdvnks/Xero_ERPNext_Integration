@@ -57,6 +57,7 @@ scheduler_events = {
 		"*/30 * * * *": [
 			"xero_erpnext_integration.xero_erpnext_integration.schedulers.voided_invoice_sync.sync_voided_invoices",
 			"xero_erpnext_integration.xero_erpnext_integration.apis.invoice_import.import_invoices_from_xero",
+			"xero_erpnext_integration.xero_erpnext_integration.apis.zatca.push_pending_invoices",
 		],
 		"0 1 * * *": [
 			"xero_erpnext_integration.xero_erpnext_integration.apis.master_sync.scheduled_master_sync"
@@ -70,6 +71,10 @@ doc_events = {
 		"on_submit": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.on_submit",
 		"on_cancel": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.on_cancel",
 		"before_submit": "xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice.before_submit",
+	},
+	# ksa_compliance (ZATCA) submits this once ZATCA has answered: then the invoice goes to Xero
+	"Sales Invoice Additional Fields": {
+		"on_submit": "xero_erpnext_integration.xero_erpnext_integration.apis.zatca.on_zatca_result",
 	},
 	"Payment Entry": {
 		"on_submit": "xero_erpnext_integration.xero_erpnext_integration.apis.payment_entry.on_submit",

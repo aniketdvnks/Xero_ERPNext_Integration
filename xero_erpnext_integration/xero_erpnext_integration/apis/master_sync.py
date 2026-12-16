@@ -283,7 +283,29 @@ def _setup_checks(settings, client=None, full=False):
 				"warn",
 				_("Off. Changes come in every 30 minutes. Add the Webhook Key below to make it instant."),
 			)
+		_zatca_check(settings, company, add)
 	return checks
+
+
+def _zatca_check(settings, company, add):
+	from . import zatca
+
+	if not zatca.phase2_enabled(company):
+		return
+	if zatca.ATTACHMENTS_SCOPE in (settings.get("scope") or "").split():
+		add(
+			_("ZATCA"),
+			"ok",
+			_("On. New invoices go to Xero once ZATCA accepts them, with the ZATCA PDF attached."),
+		)
+	else:
+		add(
+			_("ZATCA"),
+			"warn",
+			_("Add {0} to the Scope and click Authorize, so the ZATCA PDF can be attached in Xero.").format(
+				zatca.ATTACHMENTS_SCOPE
+			),
+		)
 
 
 def _currency_checks(company, client, full):

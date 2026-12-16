@@ -16,6 +16,7 @@ from frappe import _
 from frappe.model.workflow import get_workflow_name
 from frappe.utils import cint, flt, get_datetime, getdate
 
+from . import zatca
 from .base import get_xero_client
 
 IMPORT_STATUSES = ("AUTHORISED", "PAID")
@@ -247,6 +248,10 @@ def _fill_invoice(doc, xero_invoice, settings, client):
 		if cost_center:
 			tax_row["cost_center"] = cost_center
 		doc.append("taxes", tax_row)
+	zatca.ensure_tax_row(doc, settings)
+	for tax in doc.get("taxes") or []:
+		if cost_center and not tax.get("cost_center"):
+			tax.cost_center = cost_center
 
 
 def _build_taxes(xero_invoice, settings):

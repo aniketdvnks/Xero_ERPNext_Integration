@@ -1,5 +1,7 @@
 import frappe
+from . import zatca
 from .base import get_xero_client
+from .zatca import zatca_reference
 from datetime import datetime
 from frappe import _
 from frappe.utils import flt, getdate, sbool
@@ -261,6 +263,9 @@ def create_invoice(doc, method=None, update_invoice=False):
 		if flt(invoice.grand_total) <= 0:
 			frappe.throw(_("Invoices with a total of 0 are not sent to Xero (Xero would mark them as Paid)"))
 
+		# With ZATCA Phase 2 on, only invoices ZATCA has accepted may go to Xero
+		zatca.check_can_push(invoice)
+
 		# Get customer contact ID from Xero
 		contact_id = get_customer_contact_id(invoice.customer)
 		if not contact_id:
@@ -289,7 +294,7 @@ def create_invoice(doc, method=None, update_invoice=False):
 			"DueDateString": getdate(invoice.due_date).strftime("%Y-%m-%d"),
 			"LineAmountTypes": "Exclusive",
 			"LineItems": line_items,
-			"Reference": invoice.name,
+			"Reference": zatca_reference(invoice.name),
 			"Status": "AUTHORISED"
 		}
 

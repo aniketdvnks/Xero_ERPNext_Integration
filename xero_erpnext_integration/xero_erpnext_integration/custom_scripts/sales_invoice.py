@@ -2,10 +2,16 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from xero_erpnext_integration.xero_erpnext_integration.apis import zatca
+
 
 def before_submit(doc, method=None):
 	"""An invoice imported as a Xero draft is submitted here automatically once it is approved
-	in Xero. Submitting it by hand would leave it final in ERPNext but a draft in Xero."""
+	in Xero. Submitting it by hand would leave it final in ERPNext but a draft in Xero.
+
+	Invoices imported from Xero were issued in Xero: they are never sent to ZATCA."""
+	zatca.skip_zatca_for_imported(doc)
+
 	if frappe.flags.in_xero_import or doc.get("is_return"):
 		return
 	if not doc.get("custom_imported_from_xero") or not doc.get("custom_xero_invoice_number"):
@@ -40,14 +46,31 @@ def on_submit(doc, method=None):
 
 	Runs inside the submit: if Xero rejects the invoice, the submit is rolled back,
 	so ERPNext and Xero never disagree about which invoices are final.
+
+	With ZATCA Phase 2 on, the invoice waits for ZATCA instead: it goes to Xero once
+	ZATCA has accepted it (apis/zatca.py), so a rejected invoice never reaches Xero.
 	"""
+	if not should_push(doc):
+		return
+
+	if zatca.handled_by_zatca(doc):
+		frappe.msgprint(
+			_("Sent to Xero automatically once ZATCA has accepted it."), indicator="blue", alert=True
+		)
+		return
+
+	push_to_xero(doc)
+
+
+def should_push(doc):
 	if frappe.flags.in_xero_import or doc.get("custom_imported_from_xero") or doc.get("custom_do_not_sync_to_xero"):
-		return
-
+		return False
 	settings = frappe.get_cached_doc("Xero Settings")
-	if not settings.enable or settings.get("disable_push_to_xero"):
-		return
+	return bool(settings.enable) and not settings.get("disable_push_to_xero")
 
+
+def push_to_xero(doc):
+	"""Create (or update) the invoice or credit note in Xero. Raises on a Xero error."""
 	if doc.get("is_return"):
 		_push_credit_note(doc)
 		return

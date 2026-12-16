@@ -1,8 +1,14 @@
 from datetime import datetime, timedelta
 
 import frappe
+from frappe import _
+from frappe.utils import cint, nowdate
 
+from ..apis import zatca
 from ..apis.base import get_xero_client
+
+# Marks the ERPNext credit note that reverses an invoice voided in Xero
+VOID_REMARK = "Reverses {0}: voided in Xero"
 
 
 def sync_voided_invoices():
@@ -97,6 +103,11 @@ def cancel_invoice_in_erpnext(sales_invoice, xero_invoice_id, xero_invoice_numbe
 		# Get the Sales Invoice document
 		sales_invoice_doc = frappe.get_doc("Sales Invoice", sales_invoice["name"])
 
+		# With ZATCA Phase 2 on, ksa_compliance does not allow cancelling sales invoices
+		if zatca.phase2_enabled(sales_invoice_doc.company):
+			reverse_voided_invoice(sales_invoice_doc, xero_invoice_number or xero_invoice_id)
+			return
+
 		# Cancel the invoice
 		sales_invoice_doc.cancel()
 
@@ -109,3 +120,65 @@ def cancel_invoice_in_erpnext(sales_invoice, xero_invoice_id, xero_invoice_numbe
 
 	except Exception as e:
 		frappe.log_error(f"Error cancelling invoice {sales_invoice['name']}: {str(e)}", "Voided Invoice Sync")
+
+
+def reverse_voided_invoice(doc, xero_number):
+	"""ZATCA is on: an invoice cannot be cancelled, so reverse it with a credit note instead.
+
+	Only invoices imported from Xero are reversed automatically: they were issued in Xero and
+	never sent to ZATCA. An invoice issued here was cleared or reported by ZATCA; voiding it in
+	Xero does not undo that, so someone has to issue a credit note for it in ERPNext."""
+	if doc.get("is_return") or not cint(doc.get("custom_imported_from_xero")):
+		if doc.get("is_return"):
+			message = _(
+				"Credit note {0} was voided in Xero. ZATCA is on, so it cannot be cancelled here automatically: "
+				"please review it."
+			).format(xero_number)
+		else:
+			message = _(
+				"Invoice {0} was voided in Xero, but it was issued here and sent to ZATCA, so it cannot be "
+				"cancelled. Issue a credit note for it in ERPNext; that credit note also goes to ZATCA and Xero."
+			).format(xero_number)
+		_note_once(doc, message)
+		return
+
+	remark = VOID_REMARK.format(doc.name)
+	if frappe.db.exists("Sales Invoice", {"return_against": doc.name, "docstatus": ["!=", 2], "remarks": remark}):
+		return
+
+	from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+	from ..apis.invoice_import import _submit_from_xero, _workflow_state_field, _workflow_states
+
+	credit_note = make_sales_return(doc.name)
+	# Like the invoice it reverses: issued in Xero, so not sent to ZATCA or pushed back to Xero
+	credit_note.custom_imported_from_xero = 1
+	credit_note.custom_xero_invoice_number = None
+	credit_note.custom_xero_invoice_no = None
+	credit_note.update_outstanding_for_self = 0
+	credit_note.set_posting_time = 1
+	credit_note.posting_date = nowdate()
+	credit_note.remarks = remark
+	zatca.ensure_tax_row(credit_note, frappe.get_cached_doc("Xero Settings"))
+
+	workflow_state_field = _workflow_state_field()
+	if workflow_state_field:
+		credit_note.set(workflow_state_field, _workflow_states()[0])
+	credit_note.insert(ignore_permissions=True)
+	if workflow_state_field:
+		credit_note.db_set(workflow_state_field, _workflow_states()[1], update_modified=False)
+	_submit_from_xero(credit_note)
+
+	doc.add_comment(
+		"Comment",
+		_("Voided in Xero (invoice {0}). Reversed with credit note {1}.").format(xero_number, credit_note.name),
+	)
+
+
+def _note_once(doc, message):
+	if frappe.db.exists(
+		"Comment", {"reference_doctype": doc.doctype, "reference_name": doc.name, "content": message}
+	):
+		return
+	doc.add_comment("Comment", message)
+	frappe.log_error(title="Voided Invoice Sync", message=f"{doc.name}: {message}")
