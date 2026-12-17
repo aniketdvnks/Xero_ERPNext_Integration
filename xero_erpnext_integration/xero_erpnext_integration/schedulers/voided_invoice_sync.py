@@ -125,8 +125,8 @@ def cancel_invoice_in_erpnext(sales_invoice, xero_invoice_id, xero_invoice_numbe
 def reverse_voided_invoice(doc, xero_number):
 	"""ZATCA is on: an invoice cannot be cancelled, so reverse it with a credit note instead.
 
-	Only invoices imported from Xero are reversed automatically: they were issued in Xero and
-	never sent to ZATCA. An invoice issued here was cleared or reported by ZATCA; voiding it in
+	Only invoices imported from Xero are reversed automatically. If ZATCA accepted the invoice, the
+	credit note goes to ZATCA too. An invoice issued here was cleared or reported by ZATCA; voiding it in
 	Xero does not undo that, so someone has to issue a credit note for it in ERPNext."""
 	if doc.get("is_return") or not cint(doc.get("custom_imported_from_xero")):
 		if doc.get("is_return"):
@@ -146,12 +146,25 @@ def reverse_voided_invoice(doc, xero_number):
 	if frappe.db.exists("Sales Invoice", {"return_against": doc.name, "docstatus": ["!=", 2], "remarks": remark}):
 		return
 
+	accepted = zatca.is_accepted(doc.name)
+	if not accepted and zatca.was_sent(doc.name):
+		result = zatca.latest_result(doc.name)
+		if not result or result.integration_status != "Rejected":
+			_note_once(
+				doc,
+				_(
+					"Invoice {0} was voided in Xero before ZATCA answered. It is reversed after the answer; "
+					"if that does not happen within a day, issue a credit note here."
+				).format(xero_number),
+			)
+			return
+
 	from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
 	from ..apis.invoice_import import _submit_from_xero, _workflow_state_field, _workflow_states
 
 	credit_note = make_sales_return(doc.name)
-	# Like the invoice it reverses: issued in Xero, so not sent to ZATCA or pushed back to Xero
+	# Like the invoice it reverses: issued in Xero, so not pushed back to Xero
 	credit_note.custom_imported_from_xero = 1
 	credit_note.custom_xero_invoice_number = None
 	credit_note.custom_xero_invoice_no = None
@@ -159,6 +172,9 @@ def reverse_voided_invoice(doc, xero_number):
 	credit_note.set_posting_time = 1
 	credit_note.posting_date = nowdate()
 	credit_note.remarks = remark
+	credit_note.custom_return_reason = _("Invoice {0} was voided").format(xero_number)
+	# ZATCA only needs the reversal of an invoice that it accepted
+	credit_note.flags.skip_zatca = not accepted
 	zatca.ensure_tax_row(credit_note, frappe.get_cached_doc("Xero Settings"))
 
 	workflow_state_field = _workflow_state_field()

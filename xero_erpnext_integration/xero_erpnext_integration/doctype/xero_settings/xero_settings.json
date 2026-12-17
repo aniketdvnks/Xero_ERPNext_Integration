@@ -22,6 +22,7 @@
   "import_draft_invoices",
   "import_credit_notes",
   "import_from_date",
+  "zatca_from_date",
   "last_import_sync",
   "column_break_import",
   "default_company",
@@ -217,6 +218,13 @@
    "description": "Xero invoices dated before this are ignored"
   },
   {
+   "depends_on": "import_invoices_from_xero",
+   "description": "Xero invoices and credit notes dated on or after this are sent to ZATCA after they are imported. Older ones are never sent. Empty: no Xero invoices are sent.",
+   "fieldname": "zatca_from_date",
+   "fieldtype": "Date",
+   "label": "Send Xero Invoices to ZATCA From"
+  },
+  {
    "fieldname": "last_import_sync",
    "fieldtype": "Datetime",
    "label": "Last Import Sync (UTC)",
@@ -352,7 +360,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 18:00:00.000000",
+ "modified": "2026-12-17 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Xero Erpnext Integration",
  "name": "Xero Settings",

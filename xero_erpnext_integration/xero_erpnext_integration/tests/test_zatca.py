@@ -12,11 +12,14 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import flt
 
-from xero_erpnext_integration.xero_erpnext_integration.apis import zatca
+from xero_erpnext_integration.xero_erpnext_integration.apis import invoice_import, zatca
 from xero_erpnext_integration.xero_erpnext_integration.custom_scripts import sales_invoice as si_events
 from xero_erpnext_integration.xero_erpnext_integration.schedulers import voided_invoice_sync
 from xero_erpnext_integration.xero_erpnext_integration.tests.test_invoice_import import (
+	COMPANY,
+	COST_CENTER,
 	TAX_ACCOUNT,
+	TAX_RATE,
 	XeroImportTestCase,
 	_line,
 	make_xero_invoice,
@@ -44,11 +47,29 @@ class TestHandledByZatca(FrappeTestCase):
 
 	def test_not_handled(self):
 		with patch.object(zatca, "phase2_enabled", return_value=True):
-			self.assertFalse(zatca.handled_by_zatca(_invoice(custom_imported_from_xero=1)))
 			self.assertFalse(zatca.handled_by_zatca(_invoice(is_consolidated=1)))
 			self.assertFalse(zatca.handled_by_zatca(_invoice(posting_date="2024-02-29")))
 		with patch.object(zatca, "phase2_enabled", return_value=False):
 			self.assertFalse(zatca.handled_by_zatca(_invoice()))
+
+	def test_imported_invoice_from_the_start_date_on(self):
+		with patch.object(zatca, "phase2_enabled", return_value=True), patch.object(
+			zatca, "_start_date", return_value="2026-12-17"
+		):
+			handled = lambda **values: zatca.handled_by_zatca(_invoice(custom_imported_from_xero=1, **values))
+			self.assertTrue(handled(posting_date="2026-12-17"))
+			self.assertFalse(handled(posting_date="2026-12-16"))
+			# A credit note follows the invoice it corrects
+			with patch.object(zatca, "was_sent", return_value=True):
+				self.assertTrue(handled(posting_date="2026-12-18", is_return=1, return_against="INV-1"))
+			with patch.object(zatca, "was_sent", return_value=False):
+				self.assertFalse(handled(posting_date="2026-12-18", is_return=1, return_against="INV-OLD"))
+
+	def test_imported_invoice_without_a_start_date(self):
+		with patch.object(zatca, "phase2_enabled", return_value=True), patch.object(
+			zatca, "_start_date", return_value=None
+		):
+			self.assertFalse(zatca.handled_by_zatca(_invoice(custom_imported_from_xero=1)))
 
 	def test_manual_push_refused_until_accepted(self):
 		with patch.object(zatca, "handled_by_zatca", return_value=True):
@@ -227,6 +248,21 @@ class TestPushClearedInvoice(FrappeTestCase):
 		push.assert_not_called()
 		attach.assert_called_once()
 
+	def test_imported_invoice_only_gets_the_attachments(self):
+		self.data.update(custom_imported_from_xero=1, custom_xero_invoice_number="xero-1")
+		self.should_push.return_value = False
+		with patch.object(si_events, "push_to_xero") as push, patch.object(zatca, "attach_zatca_documents") as attach:
+			zatca.push_cleared_invoice("INV-1")
+		push.assert_not_called()
+		attach.assert_called_once_with(self.doc)
+
+	def test_imported_reversal_without_xero_id_is_left_alone(self):
+		self.data.update(custom_imported_from_xero=1, custom_xero_invoice_number=None)
+		with patch.object(si_events, "push_to_xero") as push, patch.object(zatca, "attach_zatca_documents") as attach:
+			zatca.push_cleared_invoice("INV-1")
+		push.assert_not_called()
+		attach.assert_not_called()
+
 	def test_not_accepted_is_not_pushed(self):
 		self.is_accepted.return_value = False
 		with patch.object(si_events, "push_to_xero") as push:
@@ -372,3 +408,153 @@ class TestZatcaWithImport(XeroImportTestCase):
 			"Comment", filters={"reference_name": name, "content": ["like", "%Issue a credit note%"]}
 		)
 		self.assertEqual(len(comments), 1)
+
+
+class TestStartDate(FrappeTestCase):
+	def test_empty_setting_is_no_date(self):
+		# get_single_value would give year 1 here, and every old invoice would go to ZATCA
+		settings = frappe.get_single("Xero Settings")
+		settings.zatca_from_date = None
+		settings.flags.ignore_mandatory = True
+		settings.save()
+		self.assertIsNone(zatca._start_date())
+
+
+class TestXeroInvoicesToZatca(XeroImportTestCase):
+	"""Xero -> ERPNext -> ZATCA: what happens up to the submit"""
+
+	def setUp(self):
+		super().setUp()
+		patcher = patch.object(zatca, "phase2_enabled", return_value=True)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		patcher = patch.object(zatca, "_start_date", return_value="2026-11-01")
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.hold = patch.object(zatca, "_customer_problem", return_value=None)
+		self.customer_problem = self.hold.start()
+		self.addCleanup(self.hold.stop)
+		patcher = patch.object(zatca, "_zatca_category", return_value="Standard rate")
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		category = f"_Xero ZATCA {frappe.generate_hash(length=6)}"
+		frappe.get_doc({"doctype": "Tax Category", "title": category}).insert(ignore_permissions=True)
+		self.template = frappe.get_doc(
+			{
+				"doctype": "Sales Taxes and Charges Template",
+				"title": f"_Xero ZATCA {frappe.generate_hash(length=6)}",
+				"company": COMPANY,
+				"tax_category": category,
+				"taxes": [
+					{
+						"charge_type": "On Net Total",
+						"account_head": TAX_ACCOUNT,
+						"description": "VAT",
+						"rate": TAX_RATE,
+						"cost_center": COST_CENTER,
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.set_value(
+			"Sales Taxes and Charges Template",
+			{"company": COMPANY, "name": ["!=", self.template.name]},
+			"disabled",
+			1,
+		)
+
+	def _doc(self, result):
+		return frappe.get_doc("Sales Invoice", result["sales_invoice"])
+
+	def test_new_invoice_has_template_rate_and_xero_number(self):
+		xero_invoice = make_xero_invoice([_line("A", 1, 1000), _line("B", 2, 50)])
+		result = self.sync(xero_invoice)
+		self.assertEqual(result["status"], "created", result)
+		doc = self._doc(result)
+		self.assertEqual(doc.name, xero_invoice["InvoiceNumber"])
+		self.assertEqual(doc.docstatus, 1)
+		self.assertEqual(doc.taxes_and_charges, self.template.name)
+		self.assertEqual([item.item_name for item in doc.items], ["A", "B"])
+		self.assertEqual([(t.charge_type, flt(t.rate)) for t in doc.taxes], [("On Net Total", TAX_RATE)])
+		self.assertAlmostEqual(flt(doc.grand_total), xero_invoice["Total"], places=2)
+
+	def test_invoice_before_the_start_date_is_imported_as_before(self):
+		result = self.sync(make_xero_invoice([_line("A", 1, 1000)], date="2026-10-31T00:00:00"))
+		self.assertEqual(result["status"], "created", result)
+		self.assertEqual(self._doc(result).taxes[0].charge_type, "Actual")
+
+	def test_mixed_tax_rates_are_held(self):
+		lines = [_line("A", 1, 1000), _line("B", 1, 100, tax_type="NONE", tax_rate=0)]
+		result = self.sync(make_xero_invoice(lines))
+		self.assertEqual(result["status"], "draft", result)
+		doc = self._doc(result)
+		self.assertEqual(doc.docstatus, 0)
+		self.assertIn("VAT", doc.custom_zatca_hold_reason)
+
+	def test_held_invoice_goes_out_once_fixed(self):
+		self.customer_problem.return_value = "Customer has no VAT number"
+		xero_invoice = make_xero_invoice([_line("A", 1, 1000)])
+		result = self.sync(xero_invoice)
+		self.assertEqual(result["status"], "draft", result)
+		self.assertEqual(self._doc(result).custom_zatca_hold_reason, "Customer has no VAT number")
+
+		self.customer_problem.return_value = None
+		self.responses[f"/Invoices/{xero_invoice['InvoiceID']}"] = {"Invoices": [xero_invoice]}
+		with patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"):
+			invoice_import.retry_held_invoices(self.client)
+		doc = self._doc(result)
+		self.assertEqual(doc.docstatus, 1)
+		self.assertFalse(doc.custom_zatca_hold_reason)
+
+	def test_held_invoice_cannot_be_submitted_by_hand(self):
+		self.customer_problem.return_value = "Customer has no VAT number"
+		doc = self._doc(self.sync(make_xero_invoice([_line("A", 1, 1000)])))
+		self.assertRaisesRegex(frappe.ValidationError, "no VAT number", doc.submit)
+
+	def test_failed_submit_keeps_a_draft_with_the_reason(self):
+		xero_invoice = make_xero_invoice([_line("A", 1, 1000)])
+		with patch.object(invoice_import, "_submit_from_xero", side_effect=frappe.ValidationError("signing failed")):
+			result = self.sync(xero_invoice)
+		self.assertEqual(result["status"], "draft", result)
+		self.assertEqual(self._doc(result).custom_zatca_hold_reason, "signing failed")
+
+	def test_invoice_dated_in_the_future_is_held(self):
+		date = frappe.utils.add_days(frappe.utils.nowdate(), 3)
+		xero_invoice = make_xero_invoice([_line("A", 1, 1000)], date=f"{date}T00:00:00")
+		result = self.sync(xero_invoice)
+		self.assertEqual(result["status"], "draft", result)
+		self.assertIn("future", self._doc(result).custom_zatca_hold_reason)
+
+
+class TestCustomerProblem(FrappeTestCase):
+	def _problem(self, customer=None, address=None):
+		customer = frappe._dict(
+			{"name": "C", "customer_type": "Company", "custom_vat_registration_number": "311111111100003"}, **customer or {}
+		)
+		address = frappe._dict(
+			{
+				"name": "A",
+				"country": "Saudi Arabia",
+				"address_line1": "Test Street",
+				"custom_building_number": "1234",
+				"custom_area": "Test District",
+				"city": "Riyadh",
+				"pincode": "12345",
+			},
+			**address or {},
+		)
+		docs = {"Customer": customer, "Address": address}
+		with patch.object(zatca.frappe, "get_doc", side_effect=lambda doctype, name: docs[doctype]):
+			return zatca._customer_problem(frappe._dict(customer="C", customer_address="A"))
+
+	def test_complete_customer(self):
+		self.assertIsNone(self._problem())
+
+	def test_problems(self):
+		self.assertIn("no VAT number", self._problem({"custom_vat_registration_number": ""}))
+		self.assertIn("not valid", self._problem({"custom_vat_registration_number": "123"}))
+		self.assertIn("postal code", self._problem(address={"pincode": ""}))
+		self.assertIn("building number", self._problem(address={"custom_building_number": "12"}))
+
+	def test_individual_needs_no_vat_number(self):
+		self.assertIsNone(self._problem({"custom_vat_registration_number": "", "customer_type": "Individual"}))
