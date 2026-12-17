@@ -172,7 +172,9 @@ class TestCancelInvoiceInErpnext(FrappeTestCase):
 		mock_doc = MagicMock()
 		mock_doc.name = "SINV-004"
 
-		with patch("frappe.get_doc", return_value=mock_doc):
+		with patch("frappe.get_doc", return_value=mock_doc), patch(
+			"xero_erpnext_integration.xero_erpnext_integration.apis.zatca.phase2_enabled", return_value=False
+		):
 			from xero_erpnext_integration.xero_erpnext_integration.schedulers.voided_invoice_sync import (
 				cancel_invoice_in_erpnext,
 			)

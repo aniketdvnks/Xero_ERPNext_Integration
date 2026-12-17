@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 import frappe
 from frappe import _
 from frappe.model.workflow import get_workflow_name
-from frappe.utils import cint, flt, get_datetime, getdate
+from frappe.utils import cint, flt, get_datetime, getdate, strip_html
 
 from . import zatca
 from .base import get_xero_client
@@ -186,8 +186,18 @@ def _create_invoice(xero_invoice, settings, client):
 	if workflow_state_field:
 		doc.set(workflow_state_field, _workflow_states()[0])
 
-	doc.insert(ignore_permissions=True)
+	_insert(doc)
 	return _finalise(doc, xero_invoice)
+
+
+def _insert(doc):
+	"""ZATCA and its PDF show the ERPNext name as the invoice number. Use the Xero number as the
+	name, so the customer sees the same number everywhere."""
+	number = (doc.get("custom_xero_invoice_no") or "").strip()
+	if number and zatca.handled_by_zatca(doc) and not frappe.db.exists("Sales Invoice", number):
+		doc.insert(ignore_permissions=True, set_name=number)
+	else:
+		doc.insert(ignore_permissions=True)
 
 
 def _fill_invoice(doc, xero_invoice, settings, client):
@@ -237,6 +247,9 @@ def _fill_invoice(doc, xero_invoice, settings, client):
 			"rate": rate,
 			"price_list_rate": rate,
 		}
+		if line.get("Description") and not line.get("ItemCode"):
+			# The ZATCA invoice and PDF show the item name: say what was sold, not the default item
+			row["item_name"] = " ".join(strip_html(line["Description"]).split())[:140]
 		income_account = account_map.get(line.get("AccountCode")) or settings.get("default_income_account")
 		if income_account:
 			row["income_account"] = income_account
@@ -244,10 +257,12 @@ def _fill_invoice(doc, xero_invoice, settings, client):
 			row["cost_center"] = cost_center
 		doc.append("items", row)
 
-	for tax_row in _build_taxes(xero_invoice, settings):
-		if cost_center:
-			tax_row["cost_center"] = cost_center
-		doc.append("taxes", tax_row)
+	to_zatca = zatca.handled_by_zatca(doc)
+	if to_zatca:
+		zatca.set_customer_address(doc)
+	if not (to_zatca and zatca.set_percentage_tax(doc, xero_invoice, settings)):
+		for tax_row in _build_taxes(xero_invoice, settings):
+			doc.append("taxes", tax_row)
 	zatca.ensure_tax_row(doc, settings)
 	for tax in doc.get("taxes") or []:
 		if cost_center and not tax.get("cost_center"):
@@ -309,6 +324,45 @@ def _finalise(doc, xero_invoice):
 		frappe.log_error(title="Xero Invoice Import", message=f"{doc.name}: {message}")
 		return _result("draft", invoice_id, message, doc.name)
 
+	held = _submit_or_hold(doc)
+	if held:
+		return _result("draft", invoice_id, held, doc.name)
+
+	result = _result("created", invoice_id, "Created and submitted", doc.name)
+	if flt(xero_invoice.get("AmountPaid")) > 0:
+		payment = _record_payment(doc, xero_invoice)
+		result["payment"] = payment.get("message")
+	return result
+
+
+def _submit_or_hold(doc):
+	"""Submit the imported invoice. One that ZATCA would refuse stays a draft: returns the reason.
+	Held drafts are tried again every 30 minutes (retry_held_invoices)."""
+	if not zatca.handled_by_zatca(doc):
+		_submit_imported(doc)
+		return None
+
+	reason = zatca.hold_reason(doc)
+	if not reason:
+		messages_before = len(frappe.local.message_log or [])
+		frappe.db.savepoint("xero_zatca_submit")
+		try:
+			doc.custom_zatca_hold_reason = None
+			_submit_imported(doc)
+			return None
+		except Exception as e:
+			# Keep the draft with the reason: an import that fails is not tried again by itself
+			frappe.db.rollback(save_point="xero_zatca_submit")
+			del frappe.local.message_log[messages_before:]
+			frappe.log_error(title="Xero Invoice to ZATCA", message=f"{doc.name}: {frappe.get_traceback()}")
+			reason = strip_html(str(e))[:500] or type(e).__name__
+			doc.reload()
+
+	doc.db_set("custom_zatca_hold_reason", reason, update_modified=False)
+	return reason
+
+
+def _submit_imported(doc):
 	workflow_state_field = _workflow_state_field()
 	if workflow_state_field:
 		# The invoice already exists in Xero, so it skips the ERPNext -> Xero "Sync to Xero"
@@ -316,12 +370,6 @@ def _finalise(doc, xero_invoice):
 		# store the submitted state first; submit() then sees no state transition to check.
 		doc.db_set(workflow_state_field, _workflow_states()[1], update_modified=False)
 	_submit_from_xero(doc)
-
-	result = _result("created", invoice_id, "Created and submitted", doc.name)
-	if flt(xero_invoice.get("AmountPaid")) > 0:
-		payment = _record_payment(doc, xero_invoice)
-		result["payment"] = payment.get("message")
-	return result
 
 
 def _submit_from_xero(doc):
@@ -523,6 +571,10 @@ def sync_credit_note_from_xero(credit_note=None, credit_note_id=None, client=Non
 			{"InvoiceID": credit_note_id, "InvoiceNumber": credit_note.get("CreditNoteNumber")}
 		)
 		status = credit_note.get("Status")
+		if existing and existing.docstatus == 0 and existing.get("custom_zatca_hold_reason"):
+			# Held for ZATCA: build it again from the current Xero credit note
+			frappe.delete_doc("Sales Invoice", existing.name, ignore_permissions=True, force=True)
+			existing = None
 		if existing:
 			if status in CANCELLED_STATUSES and existing.docstatus == 1:
 				from ..schedulers.voided_invoice_sync import process_voided_invoice
@@ -586,7 +638,7 @@ def _create_credit_note(credit_note, settings, client):
 	frappe.db.savepoint("xero_credit_note")
 	try:
 		doc = _build_credit_note(as_invoice, settings, client, original)
-		doc.insert(ignore_permissions=True)
+		_insert(doc)
 		# ERPNext warns about lines it cannot link to the invoice; not useful here
 		del frappe.local.message_log[messages_before:]
 	except frappe.ValidationError:
@@ -595,8 +647,8 @@ def _create_credit_note(credit_note, settings, client):
 		# ERPNext only links a return to an invoice when the lines match that invoice
 		frappe.db.rollback(save_point="xero_credit_note")
 		del frappe.local.message_log[messages_before:]
-		doc = _build_credit_note(as_invoice, settings, client, None)
-		doc.insert(ignore_permissions=True)
+		doc = _build_credit_note(as_invoice, settings, client, None, reference=original)
+		_insert(doc)
 		doc.add_comment(
 			"Comment",
 			_(
@@ -620,7 +672,7 @@ def _allocated_invoice(credit_note):
 	return None
 
 
-def _build_credit_note(as_invoice, settings, client, original):
+def _build_credit_note(as_invoice, settings, client, original, reference=None):
 	doc = frappe.new_doc("Sales Invoice")
 	doc.company = settings.default_company
 	doc.is_return = 1
@@ -630,6 +682,12 @@ def _build_credit_note(as_invoice, settings, client, original):
 		doc.return_against = original
 		# Applied to the invoice in Xero: reduce that invoice's outstanding here too
 		doc.update_outstanding_for_self = 0
+	elif reference and doc.meta.has_field("custom_return_against_additional_references"):
+		# ksa_compliance field: tells ZATCA which invoice is corrected
+		doc.append("custom_return_against_additional_references", {"sales_invoice": reference})
+	number = as_invoice.get("InvoiceNumber") or as_invoice.get("InvoiceID")
+	# ZATCA needs a reason
+	doc.custom_return_reason = (as_invoice.get("Reference") or _("Credit note {0}").format(number))[:140]
 	_fill_invoice(doc, as_invoice, settings, client)
 	doc.remarks = f"Imported from Xero credit note {as_invoice.get('InvoiceNumber') or as_invoice.get('InvoiceID')}"
 	for item in doc.items:
@@ -668,10 +726,9 @@ def _finalise_credit_note(doc, credit_note):
 		frappe.log_error(title="Xero Credit Note Import", message=f"{doc.name}: {message}")
 		return _result("draft", credit_note_id, message, doc.name)
 
-	workflow_state_field = _workflow_state_field()
-	if workflow_state_field:
-		doc.db_set(workflow_state_field, _workflow_states()[1], update_modified=False)
-	_submit_from_xero(doc)
+	held = _submit_or_hold(doc)
+	if held:
+		return _result("draft", credit_note_id, held, doc.name)
 	return _result("created", credit_note_id, "Credit note created and submitted", doc.name)
 
 
@@ -768,7 +825,30 @@ def import_invoices_from_xero():
 
 	frappe.db.set_single_value("Xero Settings", "last_import_sync", started_at)
 	frappe.db.commit()
+	retry_held_invoices(client)
 	return {"status": "success", "summary": dict(summary), "errors": errors}
+
+
+def held_invoices():
+	return frappe.get_all(
+		"Sales Invoice",
+		filters={"docstatus": 0, "custom_imported_from_xero": 1, "custom_zatca_hold_reason": ["is", "set"]},
+		fields=["name", "is_return", "custom_xero_invoice_number"],
+	)
+
+
+def retry_held_invoices(client):
+	"""Drafts held for ZATCA go out by themselves once e.g. the customer's VAT number is filled in"""
+	for row in held_invoices():
+		try:
+			if row.is_return:
+				sync_credit_note_from_xero(credit_note_id=row.custom_xero_invoice_number, client=client)
+			else:
+				sync_invoice_from_xero(invoice_id=row.custom_xero_invoice_number, client=client)
+			frappe.db.commit()
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title="Xero Invoice to ZATCA", message=f"{row.name}: {frappe.get_traceback()}")
 
 
 @frappe.whitelist()

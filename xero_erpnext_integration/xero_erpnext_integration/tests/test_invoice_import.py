@@ -111,6 +111,7 @@ def configure_settings(**overrides):
 		"import_invoices_from_xero": 1,
 		"import_draft_invoices": 0,
 		"import_from_date": None,
+		"zatca_from_date": None,
 		"default_company": COMPANY,
 		"default_income_account": INCOME_ACCOUNT,
 		"default_cost_center": COST_CENTER,

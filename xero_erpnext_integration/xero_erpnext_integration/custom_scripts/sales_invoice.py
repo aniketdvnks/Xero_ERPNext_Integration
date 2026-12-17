@@ -9,10 +9,17 @@ def before_submit(doc, method=None):
 	"""An invoice imported as a Xero draft is submitted here automatically once it is approved
 	in Xero. Submitting it by hand would leave it final in ERPNext but a draft in Xero.
 
-	Invoices imported from Xero were issued in Xero: they are never sent to ZATCA."""
+	Invoices imported from Xero go to ZATCA from the start date in Xero Settings on."""
 	zatca.skip_zatca_for_imported(doc)
 
-	if frappe.flags.in_xero_import or doc.get("is_return"):
+	if frappe.flags.in_xero_import:
+		return
+	if doc.get("custom_imported_from_xero") and zatca.handled_by_zatca(doc):
+		zatca.set_customer_address(doc)
+		reason = zatca.hold_reason(doc)
+		if reason:
+			frappe.throw(reason, title=_("Not ready for ZATCA"))
+	if doc.get("is_return"):
 		return
 	if not doc.get("custom_imported_from_xero") or not doc.get("custom_xero_invoice_number"):
 		return

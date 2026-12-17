@@ -287,6 +287,24 @@ def _setup_checks(settings, client=None, full=False):
 	return checks
 
 
+def _zatca_message(settings):
+	from .invoice_import import held_invoices
+
+	start = settings.get("zatca_from_date")
+	if not start:
+		return _(
+			"On for invoices made in ERPNext. Invoices made in Xero are NOT sent: "
+			"fill in 'Send Xero Invoices to ZATCA From'."
+		)
+	message = _("On. Xero invoices dated from {0} go to ZATCA; the ZATCA PDF is then attached in Xero.").format(
+		frappe.format(start, "Date")
+	)
+	held = [row.name for row in held_invoices()]
+	if held:
+		message += " " + _("Waiting as drafts, see their ZATCA Hold Reason: {0}").format(", ".join(held[:10]))
+	return message
+
+
 def _zatca_check(settings, company, add):
 	from . import zatca
 
@@ -296,7 +314,7 @@ def _zatca_check(settings, company, add):
 		add(
 			_("ZATCA"),
 			"ok",
-			_("On. New invoices go to Xero once ZATCA accepts them, with the ZATCA PDF attached."),
+			_zatca_message(settings),
 		)
 	else:
 		add(
