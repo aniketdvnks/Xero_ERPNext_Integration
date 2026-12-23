@@ -27,7 +27,6 @@ SIAF = "Sales Invoice Additional Fields"
 ACCEPTED = ("Accepted", "Accepted with warnings")
 # ksa_compliance does not send invoices dated before this to ZATCA
 ZATCA_START_DATE = date(2024, 3, 1)
-PRINT_FORMAT = "ZATCA Phase 2 Print Format"
 ATTACHMENTS_SCOPE = "accounting.attachments"
 RETRY_DAYS = 30
 
@@ -443,7 +442,9 @@ def attach_zatca_documents(doc):
 
 
 def invoice_pdf(invoice_name):
-	print_format = PRINT_FORMAT if frappe.db.exists("Print Format", PRINT_FORMAT) else None
+	from xero_erpnext_integration.xero_erpnext_integration.apis.zatca_print import invoice_print_format
+
+	print_format = invoice_print_format()
 	return frappe.get_print("Sales Invoice", invoice_name, print_format=print_format, as_pdf=True)
 
 

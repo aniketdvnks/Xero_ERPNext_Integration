@@ -37,6 +37,13 @@
   "account_mapping",
   "payment_account_section",
   "payment_account_mapping",
+  "zatca_pdf_section",
+  "zatca_print_format",
+  "seller_name_arabic",
+  "seller_address_arabic",
+  "column_break_zatca_pdf",
+  "invoice_bank_account",
+  "invoice_footer",
   "authorization_section",
   "client_id",
   "column_break_eoet",
@@ -354,13 +361,54 @@
    "label": "Real-time Sync (Webhook)",
    "collapsible": 1,
    "description": "In the Xero developer portal open your app > Webhooks: paste the Webhook URL shown in the checklist, tick Contacts and Invoices, save, then copy the Webhook Key here. Without it, changes still come in every 30 minutes."
+  },
+  {
+   "fieldname": "zatca_pdf_section",
+   "fieldtype": "Section Break",
+   "label": "ZATCA Invoice PDF",
+   "collapsible": 1,
+   "description": "The PDF with the ZATCA QR code that is attached to each invoice in Xero. Company details in Arabic, the bank account and the footer are printed on it."
+  },
+  {
+   "fieldname": "zatca_print_format",
+   "fieldtype": "Link",
+   "options": "Print Format",
+   "label": "Print Format",
+   "description": "Empty: ZATCA Tax Invoice (English Arabic)"
+  },
+  {
+   "fieldname": "seller_name_arabic",
+   "fieldtype": "Data",
+   "label": "Company Name in Arabic"
+  },
+  {
+   "fieldname": "seller_address_arabic",
+   "fieldtype": "Small Text",
+   "label": "Company Address in Arabic"
+  },
+  {
+   "fieldname": "column_break_zatca_pdf",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "invoice_bank_account",
+   "fieldtype": "Link",
+   "options": "Bank Account",
+   "label": "Bank Account",
+   "description": "Printed as the payment details. Empty: the company's default bank account."
+  },
+  {
+   "fieldname": "invoice_footer",
+   "fieldtype": "Small Text",
+   "label": "Footer",
+   "description": "For example directors and registered office"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-17 12:00:00.000000",
+ "modified": "2026-12-18 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Xero Erpnext Integration",
  "name": "Xero Settings",

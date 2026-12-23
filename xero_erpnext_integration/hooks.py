@@ -120,10 +120,11 @@ fixtures = [
 # ----------
 
 # add methods and filters to jinja environment
-# jinja = {
-# 	"methods": "xero_erpnext_integration.utils.jinja_methods",
-# 	"filters": "xero_erpnext_integration.utils.jinja_filters"
-# }
+jinja = {
+	"methods": [
+		"xero_erpnext_integration.xero_erpnext_integration.apis.zatca_print.zatca_invoice_details",
+	],
+}
 
 # Installation
 # ------------
