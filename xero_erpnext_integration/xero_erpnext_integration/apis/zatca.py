@@ -7,8 +7,9 @@ When ZATCA Phase 2 is on for the invoice's company:
   import that ZATCA would refuse (e.g. no customer VAT number) is held as a draft.
 - Invoices and credit notes made in ERPNext go to Xero only after ZATCA has accepted
   them (clearance or reporting). A rejected invoice is never sent to Xero.
-- Once accepted, the ZATCA invoice PDF (with the QR code) and the signed XML are
-  attached to the Xero invoice, shown on Xero's online invoice too.
+- Once accepted, the ZATCA invoice PDF (with the QR code) is attached to the Xero invoice,
+  shown on Xero's online invoice too. The signed XML stays in ERPNext: Xero does not take
+  XML files.
 
 Everything here is a no-op when ksa_compliance is not installed.
 """
@@ -323,7 +324,7 @@ def on_zatca_result(siaf, method=None):
 
 
 def push_cleared_invoice(invoice):
-	"""Send a ZATCA-accepted invoice to Xero (if not there yet) and attach the ZATCA PDF and XML"""
+	"""Send a ZATCA-accepted invoice to Xero (if not there yet) and attach the ZATCA PDF"""
 	from xero_erpnext_integration.xero_erpnext_integration.custom_scripts.sales_invoice import (
 		push_to_xero,
 		should_push,
@@ -332,7 +333,7 @@ def push_cleared_invoice(invoice):
 	doc = frappe.get_doc("Sales Invoice", invoice)
 	if doc.docstatus != 1 or not is_accepted(doc.name):
 		return
-	# An invoice imported from Xero is there already: it only needs the PDF and XML
+	# An invoice imported from Xero is there already: it only needs the PDF
 	imported = cint(doc.get("custom_imported_from_xero"))
 	if not imported and not should_push(doc):
 		return
@@ -423,7 +424,9 @@ def _push_waiting_payments(invoice_name):
 
 
 def attach_zatca_documents(doc):
-	"""Attach the ZATCA invoice PDF (with QR code) and the signed XML to the Xero invoice or credit note"""
+	"""Attach the ZATCA invoice PDF (with QR code) to the Xero invoice or credit note.
+
+	Not the signed XML: Xero refuses XML attachments as an unsupported file type."""
 	settings = frappe.get_cached_doc("Xero Settings")
 	if ATTACHMENTS_SCOPE not in (settings.get("scope") or "").split():
 		frappe.throw(
@@ -437,23 +440,11 @@ def attach_zatca_documents(doc):
 	client = get_xero_client()
 
 	client.upload_attachment(f"{base}/{_safe(doc.name)}.pdf", invoice_pdf(doc.name), "application/pdf")
-	xml = signed_xml(doc.name)
-	if xml:
-		client.upload_attachment(
-			f"{base}/{_safe(doc.name)}_zatca.xml", xml.encode("utf-8"), "application/xml"
-		)
 
 
 def invoice_pdf(invoice_name):
 	print_format = PRINT_FORMAT if frappe.db.exists("Print Format", PRINT_FORMAT) else None
 	return frappe.get_print("Sales Invoice", invoice_name, print_format=print_format, as_pdf=True)
-
-
-def signed_xml(invoice_name):
-	result = latest_result(invoice_name)
-	if not result:
-		return None
-	return frappe.get_doc(SIAF, result.name).get_signed_xml()
 
 
 def _safe(name):
