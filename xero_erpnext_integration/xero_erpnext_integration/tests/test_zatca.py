@@ -276,7 +276,6 @@ class TestAttachments(FrappeTestCase):
 		for target, obj, kwargs in (
 			("get_xero_client", zatca, {"return_value": self.client}),
 			("invoice_pdf", zatca, {"return_value": b"%PDF"}),
-			("signed_xml", zatca, {"return_value": "<Invoice/>"}),
 		):
 			patcher = patch.object(obj, target, **kwargs)
 			patcher.start()
@@ -287,13 +286,13 @@ class TestAttachments(FrappeTestCase):
 		with patch.object(zatca.frappe, "get_cached_doc", return_value=settings):
 			zatca.attach_zatca_documents(doc)
 
-	def test_invoice_gets_pdf_and_xml(self):
+	def test_invoice_gets_pdf_only(self):
 		doc = frappe._dict(name="ACC-SINV-2026-00001", custom_xero_invoice_number="xid", is_return=0)
 		self._attach(doc, "openid accounting.attachments offline_access")
 		calls = self.client.upload_attachment.call_args_list
 		self.assertEqual(calls[0].args, ("/Invoices/xid/Attachments/ACC-SINV-2026-00001.pdf", b"%PDF", "application/pdf"))
-		self.assertEqual(calls[1].args[0], "/Invoices/xid/Attachments/ACC-SINV-2026-00001_zatca.xml")
-		self.assertEqual(calls[1].args[2], "application/xml")
+		# Xero refuses XML attachments ("isn't a supported file type")
+		self.assertEqual(len(calls), 1)
 
 	def test_credit_note_uses_credit_note_endpoint(self):
 		doc = frappe._dict(name="CN-1", custom_xero_invoice_number="cid", is_return=1)
