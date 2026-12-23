@@ -202,12 +202,27 @@ class TestZatcaPrint(FrappeTestCase):
 	def test_print_format_is_installed(self):
 		self.assertTrue(frappe.db.exists("Print Format", zatca_print.PRINT_FORMAT))
 
-	def test_reference_shows_xero_number_when_the_name_differs(self):
-		self.assertEqual(
-			zatca_print._reference(_invoice(name="ACC-SINV-2026-00017", custom_xero_invoice_no="INV-0029")), "INV-0029"
+	def test_number_is_xero_digits_and_reference_the_zatca_number(self):
+		early = _invoice(
+			name="ACC-SINV-2026-00020", custom_xero_invoice_no="INV-0032", custom_imported_from_xero=1
 		)
-		self.assertEqual(zatca_print._reference(_invoice(name="35", custom_xero_invoice_no="INV-0035")), "")
-		self.assertEqual(zatca_print._reference(_invoice(name="INV-0035", custom_xero_invoice_no="INV-0035")), "")
-		self.assertEqual(zatca_print._reference(_invoice(custom_xero_invoice_no=None)), "")
-		credit = _invoice(name="CN-0001", is_return=1, return_against="35", custom_xero_invoice_no="CN-0001")
-		self.assertEqual(zatca_print._reference(credit), "35")
+		self.assertEqual(zatca_print._number(early), "32")
+		self.assertEqual(zatca_print._reference(early), "ACC-SINV-2026-00020")
+
+		new = _invoice(name="35", custom_xero_invoice_no="INV-0035", custom_imported_from_xero=1)
+		self.assertEqual((zatca_print._number(new), zatca_print._reference(new)), ("35", ""))
+
+		made_in_erpnext = _invoice(name="ACC-SINV-2026-00030", custom_xero_invoice_no=None)
+		self.assertEqual(
+			(zatca_print._number(made_in_erpnext), zatca_print._reference(made_in_erpnext)),
+			("ACC-SINV-2026-00030", ""),
+		)
+
+		credit = _invoice(
+			name="CN-0001",
+			is_return=1,
+			return_against="35",
+			custom_xero_invoice_no="CN-0001",
+			custom_imported_from_xero=1,
+		)
+		self.assertEqual((zatca_print._number(credit), zatca_print._reference(credit)), ("CN-0001", "35"))
