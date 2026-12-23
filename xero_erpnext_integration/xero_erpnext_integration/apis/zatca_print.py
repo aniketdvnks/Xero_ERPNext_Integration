@@ -58,7 +58,7 @@ def zatca_invoice_details(doc):
 		title_ar=title_ar,
 		qr=siaf.get("qr_image_src") if siaf else None,
 		logo=_logo(doc.company),
-		number=doc.name,
+		number=_number(doc),
 		date=date(doc.posting_date),
 		supply_date=date(doc.posting_date),
 		currency=doc.currency,
@@ -212,16 +212,22 @@ def _address(name):
 	)
 
 
+def _number(doc):
+	"""The invoice number printed: for invoices imported from Xero, the digits of the Xero number
+	(INV-0032 -> 32), which is also the ERPNext name from the ZATCA start date on."""
+	xero_number = (doc.get("custom_xero_invoice_no") or "").strip()
+	if not xero_number or not doc.get("custom_imported_from_xero") or _kind(doc) != "invoice":
+		return doc.name
+	return _digits(xero_number) or doc.name
+
+
 def _reference(doc):
-	"""Credit and debit notes: the invoices they correct. Invoices imported from Xero under another
-	number (before ZATCA was set up for them): the Xero number, so the PDF can be matched to Xero."""
+	"""Credit and debit notes: the invoices they correct. An invoice that ZATCA knows under another
+	number than the printed one (imported before the ZATCA start date): the ZATCA invoice number."""
 	credited = _credited_invoices(doc)
 	if credited:
 		return ", ".join(credited)
-	xero_number = (doc.get("custom_xero_invoice_no") or "").strip()
-	if not xero_number or doc.name in (xero_number, _digits(xero_number)):
-		return ""
-	return xero_number
+	return doc.name if _number(doc) != doc.name else ""
 
 
 def _digits(xero_number):
