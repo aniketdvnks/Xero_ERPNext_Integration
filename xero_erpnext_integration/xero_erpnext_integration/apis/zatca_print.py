@@ -65,7 +65,7 @@ def zatca_invoice_details(doc):
 		seller=_seller(doc, zatca, settings),
 		customer=_customer(doc, siaf),
 		ship_to=_address(doc.get("shipping_address_name")),
-		reference=", ".join(_credited_invoices(doc)),
+		reference=_reference(doc),
 		exchange_rate=flt(doc.conversion_rate) or 1,
 		po_no=doc.get("po_no") or "",
 		terms=_terms(doc),
@@ -210,6 +210,24 @@ def _address(name):
 		phone=a.phone or "",
 		email=a.email_id or "",
 	)
+
+
+def _reference(doc):
+	"""Credit and debit notes: the invoices they correct. Invoices imported from Xero under another
+	number (before ZATCA was set up for them): the Xero number, so the PDF can be matched to Xero."""
+	credited = _credited_invoices(doc)
+	if credited:
+		return ", ".join(credited)
+	xero_number = (doc.get("custom_xero_invoice_no") or "").strip()
+	if not xero_number or doc.name in (xero_number, _digits(xero_number)):
+		return ""
+	return xero_number
+
+
+def _digits(xero_number):
+	from xero_erpnext_integration.xero_erpnext_integration.apis.invoice_import import zatca_number
+
+	return zatca_number(xero_number)
 
 
 def _credited_invoices(doc):
