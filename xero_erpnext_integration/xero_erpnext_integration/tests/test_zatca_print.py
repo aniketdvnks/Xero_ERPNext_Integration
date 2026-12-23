@@ -201,3 +201,13 @@ class TestZatcaPrint(FrappeTestCase):
 
 	def test_print_format_is_installed(self):
 		self.assertTrue(frappe.db.exists("Print Format", zatca_print.PRINT_FORMAT))
+
+	def test_reference_shows_xero_number_when_the_name_differs(self):
+		self.assertEqual(
+			zatca_print._reference(_invoice(name="ACC-SINV-2026-00017", custom_xero_invoice_no="INV-0029")), "INV-0029"
+		)
+		self.assertEqual(zatca_print._reference(_invoice(name="35", custom_xero_invoice_no="INV-0035")), "")
+		self.assertEqual(zatca_print._reference(_invoice(name="INV-0035", custom_xero_invoice_no="INV-0035")), "")
+		self.assertEqual(zatca_print._reference(_invoice(custom_xero_invoice_no=None)), "")
+		credit = _invoice(name="CN-0001", is_return=1, return_against="35", custom_xero_invoice_no="CN-0001")
+		self.assertEqual(zatca_print._reference(credit), "35")

@@ -727,3 +727,19 @@ class TestFetchMappings(XeroImportTestCase):
 		rows = {r.xero_account_code: r for r in settings.account_mapping}
 		self.assertEqual(rows["200"].income_account, INCOME_ACCOUNT)
 		self.assertEqual(rows["260"].xero_account_name, "Other Revenue")
+
+
+class TestZatcaNumber(FrappeTestCase):
+	def test_digits_of_the_xero_number(self):
+		from xero_erpnext_integration.xero_erpnext_integration.apis.invoice_import import zatca_number
+
+		self.assertEqual(zatca_number("INV-0035"), "35")
+		self.assertEqual(zatca_number("INV-0001"), "1")
+		self.assertEqual(zatca_number("21"), "21")
+		self.assertEqual(zatca_number(" INV-0100 "), "100")
+		# Credit notes keep the full number, so they never take an invoice's number
+		self.assertEqual(zatca_number("CN-0001", is_return=1), "CN-0001")
+		# Anything else stays as it is
+		self.assertEqual(zatca_number("INV-P1-3"), "INV-P1-3")
+		self.assertEqual(zatca_number("ABC-12X"), "ABC-12X")
+		self.assertEqual(zatca_number(None), "")

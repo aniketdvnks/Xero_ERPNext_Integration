@@ -4,6 +4,7 @@
 """Working together with ZATCA (ksa_compliance). ksa_compliance itself is mocked, so these
 tests also run on sites where it is not installed."""
 
+import random
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -465,12 +466,15 @@ class TestXeroInvoicesToZatca(XeroImportTestCase):
 	def _doc(self, result):
 		return frappe.get_doc("Sales Invoice", result["sales_invoice"])
 
-	def test_new_invoice_has_template_rate_and_xero_number(self):
-		xero_invoice = make_xero_invoice([_line("A", 1, 1000), _line("B", 2, 50)])
+	def test_new_invoice_has_template_rate_and_xero_number_digits(self):
+		number = str(random.randint(10**7, 10**8 - 1))
+		xero_invoice = make_xero_invoice([_line("A", 1, 1000), _line("B", 2, 50)], invoice_number=f"INV-{number}")
 		result = self.sync(xero_invoice)
 		self.assertEqual(result["status"], "created", result)
 		doc = self._doc(result)
-		self.assertEqual(doc.name, xero_invoice["InvoiceNumber"])
+		# Like Danann's earlier e-invoicing tool: INV-0035 -> 35
+		self.assertEqual(doc.name, number)
+		self.assertEqual(doc.custom_xero_invoice_no, f"INV-{number}")
 		self.assertEqual(doc.docstatus, 1)
 		self.assertEqual(doc.taxes_and_charges, self.template.name)
 		self.assertEqual([item.item_name for item in doc.items], ["A", "B"])

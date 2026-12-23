@@ -191,13 +191,24 @@ def _create_invoice(xero_invoice, settings, client):
 
 
 def _insert(doc):
-	"""ZATCA and its PDF show the ERPNext name as the invoice number. Use the Xero number as the
-	name, so the customer sees the same number everywhere."""
-	number = (doc.get("custom_xero_invoice_no") or "").strip()
+	"""ZATCA and its PDF show the ERPNext name as the invoice number. Name the invoice after its Xero
+	number, so the customer sees the same number everywhere."""
+	number = zatca_number(doc.get("custom_xero_invoice_no"), doc.get("is_return"))
 	if number and zatca.handled_by_zatca(doc) and not frappe.db.exists("Sales Invoice", number):
 		doc.insert(ignore_permissions=True, set_name=number)
 	else:
 		doc.insert(ignore_permissions=True)
+
+
+def zatca_number(xero_number, is_return=False):
+	"""The invoice number for ZATCA: the digits of the Xero number (INV-0035 -> 35), as Danann's
+	earlier e-invoicing tool reported them. Credit notes keep the full Xero number (CN-0001), so
+	they never take an invoice's number. Numbers that are not prefix + digits stay as they are."""
+	number = (xero_number or "").strip()
+	match = re.fullmatch(r"[A-Za-z]*-?0*(\d+)", number)
+	if not number or is_return or not match:
+		return number
+	return match.group(1)
 
 
 def _fill_invoice(doc, xero_invoice, settings, client):
